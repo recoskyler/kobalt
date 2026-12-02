@@ -1,0 +1,31 @@
+{
+  "name": "Kobalt",
+  "dockerComposeFile": "compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "remoteUser": "ubuntu",
+  "overrideCommand": false,
+  "shutdownAction": "stopCompose",
+  "postCreateCommand": "devcontainer-post-create",
+  "forwardPorts": [14500],
+  "portsAttributes": {
+    "14500": { "label": "Xpra HTML5", "onAutoForward": "notify" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-vscode.cmake-tools",
+        "anthropic.claude-code"
+      ],
+      "settings": {
+        "cmake.sourceDirectory": "${workspaceFolder}/platforms/desktop",
+        "cmake.useCMakePresets": "always",
+        "clangd.arguments": [
+          "--compile-commands-dir=${workspaceFolder}/build/desktop-linux"
+        ],
+        "C_Cpp.intelliSenseEngine": "disabled"
+      }
+    }
+  }
+}
