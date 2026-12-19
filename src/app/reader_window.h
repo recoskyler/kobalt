@@ -1,26 +1,52 @@
 #pragma once
 #include <QWidget>
-#include "reading/sleep_screen.h"
+#include "render/sleep_frame.h"
+#include "reader_automation.h"
 #include "reader_timing.h"
 #include <functional>
 #include <memory>
 
 namespace kobalt {
+class ReaderRefreshPreview;
 class ReaderSession;
+class ReaderRefreshPage;
 class ReaderOrientation;
 class ReadingBook;
+struct ReaderDisplay;
+struct ReaderHardware;
 struct ReaderHostServices;
+struct ReaderIntegrations;
 struct ReaderNotice;
+
+namespace reader {
+struct PreparedControls;
+// Builds hidden reader widgets on the GUI thread. Unclaimed panels can serve
+// the next book. Hosts supply their theme. A window that needs to build its
+// own controls themes them on first show.
+void prepareControls(std::shared_ptr<PreparedControls> &controls, const ReaderDisplay &display,
+                     const ReaderHardware &hardware, const ReaderIntegrations &integrations,
+                     bool automaticRotation, const QJsonObject *themePreferences = nullptr);
+} // namespace reader
 enum class OpeningSaveState { Inactive, Sleeping, Awake, Required, LowBatteryShutdown };
 
 // The firmware controller owns opening, authorization and publication lifetime.
 // The window returns a retained engine session only after a normal close.
-class ReaderWindow : public QWidget
+class ReaderWindow : public QWidget, private ReaderAutomation
 {
 public:
     using QWidget::QWidget;
     std::function<void(std::unique_ptr<ReaderSession>)> finished;
+    // A close from closeForReload() needs the screen again, for one of its
+    // choices or because it was abandoned. A host that covers the reader
+    // during a reload removes the cover.
+    std::function<void()> reloadInterrupted;
     virtual bool readyForPresentation() const = 0;
+
+    // Owned by this window for its lifetime. A canvas may outlive the reader.
+    virtual ReaderRefreshPage *refreshPage() const { return nullptr; }
+
+    // A host that knows the next screen size can wait for the page before rotating.
+    virtual void prepareRotation(QSize, std::function<void()> rotate) { rotate(); }
 
     // Prepare optional page-bound content before the host replaces its opening view.
     // Empty preparation completes synchronously. Cancellation destroys the window.
@@ -28,9 +54,10 @@ public:
 
     virtual void checkpoint() = 0;
 
-    // Asked before the device enters standby. False means reading-position
-    // saves are pending; the window starts them and the host should ask again.
-    virtual bool flushBeforeStandby() { return true; }
+    // Prepare for standby. A static reason means the host should try again.
+    virtual const char *prepareForStandby() { return nullptr; }
+
+    bool flushBeforeStandby() { return !prepareForStandby(); }
 
     virtual bool pendingStorageSave() const { return false; }
 
@@ -60,6 +87,17 @@ public:
     // build a new window for it. False while a save or an exit is under way.
     virtual bool canReload() const { return false; }
 
+    // Closes as when leaving the book, so that the host can build a new window
+    // for it. The last frame stays on screen until the close needs the reader:
+    // it can still stop for a synced position, a finish choice or a failed
+    // save. Sleep, or Cancel in one of those, abandons the close and the
+    // reload with it. Returns whether the close is under way.
+    virtual bool closeForReload() { return false; }
+
+    // Whether the close under way came from closeForReload(). The host asks
+    // when the close finishes, then builds a new window for the book.
+    virtual bool reloadRequested() const { return false; }
+
     // With save, try the final save for at most usbSaveMilliseconds. Then
     // abandon queued saves and release after active storage users have finished.
     static constexpr int usbSaveMilliseconds = 3000;
@@ -73,6 +111,10 @@ public:
     virtual sleep::Snapshot powerScreenSnapshot() { return {}; }
 
     virtual void sleepReader(bool externalScreenVisible = false) = 0;
+    // From sleepReader() to wakeReader(), and once a storage transition or
+    // close has taken the reader. A reader that is a page of another window
+    // does not hide itself for sleep: that window covers it.
+    virtual bool asleep() const = 0;
 
     // A bounded final upload can briefly keep the CPU awake after the sleep view appears.
     virtual bool pendingNetworkSync() const { return false; }
@@ -87,6 +129,12 @@ public:
     // host's periodic checks share the clock's wakeup instead of their own timer.
     std::function<void()> minuteTicked;
     virtual void refreshHostPresentation() = 0;
+
+    // +1 swipes left, -1 swipes right. Apply the book direction and swipe
+    // preferences only when no visible controls need the shortcut.
+    virtual void swipeReadingSurface(int direction) = 0;
+    virtual void cancelPageGesture() = 0;
+
     // Logical forward/backward input, independent of touch swipe direction.
     virtual void pageButton(int direction) = 0;
 
@@ -95,29 +143,6 @@ public:
         pageButton(direction);
         Q_UNUSED(key);
     }
-
-    // For the scenario player: a page key that skips the filter for rapid
-    // duplicate input, so a sample measures the turn and not the filter.
-    virtual void scriptedPageButton(int direction) { pageButton(direction); }
-
-    // For the scenario player: a panel or pop-up closed so recently that the
-    // reader ignores a tap where its close cell was. A person cannot tap again
-    // that fast, so the player waits until this ends before its next press.
-    virtual bool closeGuardActive() const { return false; }
-
-    // Whether the reading engine has work in flight, such as a layout, a render
-    // or drawing the pages beside the current one.
-    virtual bool busy() const { return false; }
-
-    // Optional in-memory driver for a temporary benchmark session. Commands
-    // use normal reader operations: 1 forward, 2 backward, 3 jump to page.
-    virtual QJsonObject benchmarkState() const { return {}; }
-
-    virtual bool benchmarkCommand(int, int) { return false; }
-
-    // For the scenario player: what the state report would hold now, built in
-    // memory, so a check can read it without waiting for a file.
-    virtual QJsonObject inspect() { return {}; }
 
     // When the opening began and the host's stages before and around the
     // window's construction. The window adds its own build, theme and show
@@ -128,19 +153,12 @@ public:
     // can add its own and write "book-close".
     virtual ActionTiming closingTiming() const { return {}; }
 
-    // For the scenario player: finds `text` as a whole word, turns to the page
-    // of its first occurrence and reports its centre in the page widget.
-    virtual void locateText(const QString &, std::function<void(QPoint)> found)
-    {
-        found({ -1, -1 });
-    }
+    virtual ReaderRefreshPreview *refreshPreview() { return nullptr; }
 
-    // For the scenario player: the centre of the link with this label on the
-    // current page, in the page widget.
-    virtual void locateLink(const QString &, std::function<void(QPoint)> found)
-    {
-        found({ -1, -1 });
-    }
+    ReaderAutomation &automation() { return *this; }
+
+private:
+    void scriptedPageButton(int direction) override { pageButton(direction); }
 };
 
 ReaderWindow *createReaderWindow(std::unique_ptr<ReadingBook> book, ReaderOrientation *orientation,

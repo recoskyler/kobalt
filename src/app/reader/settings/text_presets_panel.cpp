@@ -1,9 +1,9 @@
 #include "text_presets_panel.h"
-#include "settings_panel.h"
 
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 #include "support/strings.h"
 #include "ui/controls/icons.h"
+#include "ui/controls/page_heading.h"
 #include "ui/controls/paging.h"
 #include "ui/controls/rows.h"
 #include "ui/controls/text.h"
@@ -11,7 +11,7 @@
 #include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
 #include "ui/style/scale.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
 
 #include <QEvent>
@@ -26,7 +26,6 @@ namespace chrome = metrics::chrome;
 
 namespace {
 constexpr int holdMilliseconds = 600;
-constexpr int galleryRows = 3;
 
 int cardHeight()
 {
@@ -158,7 +157,7 @@ TextPresetToggle::TextPresetToggle(QWidget *parent) : ui::Button(parent)
     setObjectName("textPresetToggle");
     setFocusPolicy(Qt::NoFocus);
     // The shared button style sets a minimum height taller than the band.
-    ui::readerStyle(this, "QPushButton{border:none;padding:0;min-height:0;}");
+    ui::setLook(this, ui::Look().unedged().padded(0).minimumHeight(0));
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 }
 
@@ -529,10 +528,10 @@ public:
 
     QRect cell(int slot) const
     {
-        const int columns = gallery->columns();
+        const int columns = gallery->columns(), rows = gallery->rows();
         const int column = slot % columns, row = slot / columns;
         const int left = width() * column / columns, right = width() * (column + 1) / columns;
-        const int top = height() * row / galleryRows, bottom = height() * (row + 1) / galleryRows;
+        const int top = height() * row / rows, bottom = height() * (row + 1) / rows;
         return { left, top, right - left, bottom - top };
     }
 
@@ -725,10 +724,10 @@ TextPresetGallery::TextPresetGallery(QWidget *parent) : ui::Panel(parent)
     auto *headingRows = new QHBoxLayout(heading);
     headingRows->setContentsMargins(0, 0, 0, chrome::heavyRule);
     headingRows->setSpacing(0);
-    title = new SettingsTitle(strings::get("text_presets.gallery_title"), heading);
+    title = new ui::PageHeading(strings::get("text_presets.gallery_title"), heading);
     title->setObjectName("textPresetGalleryTitle");
     title->setContentsMargins(chrome::inset, 0, chrome::inset, 0);
-    ui::readerStyle(title, ui::styles::brand(chrome::titleText) + "background:transparent;");
+    ui::setTreeLook(title, ui::looks::brand(chrome::titleText).transparent());
     headingRows->addWidget(title, 1);
     auto *close = new ui::CellButton(ui::ControlIcon::Close, heading);
     close->setObjectName("textPresetGalleryClose");
@@ -751,9 +750,7 @@ TextPresetGallery::TextPresetGallery(QWidget *parent) : ui::Panel(parent)
     rows->addWidget(grid, 1);
     pager = new ui::PagerBar(this, "textPresetGallery");
     rows->addWidget(pager);
-    connect(pager->previous, &QPushButton::clicked, this,
-            [this] { showPage(pager->turnTarget(-1)); });
-    connect(pager->next, &QPushButton::clicked, this, [this] { showPage(pager->turnTarget(1)); });
+    pager->onTurn(this, [this](int direction) { showPage(pager->turnTarget(direction)); });
 }
 
 void TextPresetGallery::setPresets(const QVector<TextPresetView> &views, const QString &current,
@@ -776,9 +773,21 @@ int TextPresetGallery::columns() const
     return isNarrowWidth(width(), ui::density()) ? 1 : 2;
 }
 
+int TextPresetGallery::rows() const
+{
+    // Measure the screen before the status bar takes its share.
+    const auto screen = parentWidget() ? parentWidget()->size() : size();
+    if (screen.width() <= screen.height())
+        return 3;
+    if (isShortHeight(screen.height(), ui::density()))
+        return 1;
+    // Below four inches of height, use two rows to show the line spacing.
+    return screen.height() < 4 * ui::density() ? 2 : 3;
+}
+
 int TextPresetGallery::perPage() const
 {
-    return columns() * galleryRows;
+    return columns() * rows();
 }
 
 int TextPresetGallery::selectedPage() const
@@ -848,7 +857,7 @@ void TextPresetGallery::showPage(int target)
 void TextPresetGallery::resizeEvent(QResizeEvent *event)
 {
     ui::Panel::resizeEvent(event);
-    // Keep All on its current page when the columns change. The new-book
+    // Keep All on its current page when the grid changes. The new-book
     // chooser follows the selected preset instead.
     if (perPage() != arrangedPerPage) {
         arrangedPerPage = perPage();

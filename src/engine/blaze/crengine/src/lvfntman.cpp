@@ -1811,6 +1811,8 @@ protected:
     // The face stops using the memory when a check against HarfBuzz fails.
     bool _koblaze_kern_failed = false;
     unsigned int _koblaze_kern_runs = 0;
+    // Blaze: long runs can fail often while short runs still benefit.
+    blaze::PairKerningHistory _koblaze_kern_history[4];
     blaze::WordCache _word_cache;
     enum { KW_BIT_GLYPH = 1, KW_BIT_ADVANCE = 2 };
     enum { KW_MAX_LEN = 48, KW_EXTENDED = 0x250, KW_PUNCT = KW_EXTENDED + 0x100,
@@ -6139,7 +6141,13 @@ class LVFontSmallCapsTransform : public LVFontProxy
         lChar32 buf[1] = { ch }; lStr_lowercase(buf, 1); return buf[0];
     }
     static bool isLowercase(lChar32 ch) {
-        return (lGetCharProps(ch) & CH_PROP_LOWER) != 0;
+        // Blaze: CH_PROP_LOWER also marks uncased letters for hyphenation.
+#if USE_HARFBUZZ==1
+        return hb_unicode_general_category(hb_unicode_funcs_get_default(), ch)
+                == HB_UNICODE_GENERAL_CATEGORY_LOWERCASE_LETTER;
+#else
+        return (lGetCharProps(ch) & CH_PROP_LOWER) != 0 && toUppercase(ch) != ch;
+#endif
     }
     static bool isUppercase(lChar32 ch) {
         return (lGetCharProps(ch) & CH_PROP_UPPER) != 0;

@@ -39,7 +39,7 @@ Kobalt's independent footnote matcher follows the popup detection rules develope
 | --- | --- | --- | --- |
 | [m-tky/crengine](https://github.com/m-tky/crengine/tree/6a56ffa0f1afc95e9e5463c5ca6584f57022d047) | m-tky, with the original CREngine and KOReader contributors. | Vertical writing changes integrated into Blaze, including the [rotated-run buffer safety fix](https://github.com/m-tky/crengine/commit/86d3ffb73b460b88374265a4524d65b20e605442). | [CREngine](../assets/notices/CREngine-GPL-2) |
 | [Qt image scaling in CREngine](https://github.com/koreader/crengine) | Daniel M. Duley, Carsten Haitzler and the Qt, Imlib2 and CREngine contributors. | Image interpolation derived from Qt and Imlib2. | [Qt and Imlib2](../assets/notices/Qt-image-scaling) |
-| [NickelHook](https://github.com/pgaskin/NickelHook) | Patrick Gaskin and contributors; Qt6 adaptation by Nico Verbruggen. | Mod loading, hooks and crash recovery. Kobalt includes an adapted Qt6 port. | [NickelHook](../assets/notices/NickelHook), [port license](../platforms/kobo/toolchains/nickelhook-qt6/LICENSE) |
+| [NickelHook](https://github.com/pgaskin/NickelHook) | Patrick Gaskin and contributors; Qt6 adaptation by Nico Verbruggen. | Mod loading, hooks and crash recovery. Kobalt includes an adapted Qt6 port. | [NickelHook](../assets/notices/NickelHook), [port license](../cmake/kobo/toolchains/nickelhook-qt6/LICENSE) |
 | [NickelRotate](https://github.com/nicoverbruggen/NickelRotate) | Nico Verbruggen, with NickelHook by Patrick Gaskin. | Firmware 4 Clara touch orientation correction. | [NickelRotate](../assets/notices/NickelRotate-MIT) |
 | [NickelDissolve](https://github.com/nicoverbruggen/NickelDissolve) | Nico Verbruggen, with underlying NickelMenu and NickelHook code by Patrick Gaskin. | MTK display submission and fallback behavior for directional page-turn bands. | [NickelDissolve](../assets/notices/NickelDissolve-MIT) |
 | [Kobo-Reader source releases](https://github.com/kobolabs/Kobo-Reader) | Kobo and the upstream authors recorded in the Qt patch notices. | Firmware-specific Qt changes reconstructed in the Qt6 SDK patches. | [Qt patch notices](https://github.com/nicoverbruggen/kobuild/tree/main/qt6/source) |
@@ -68,6 +68,7 @@ Nico Verbruggen maintains the eBook Fonts collection and its NV font adaptations
 | [Libron](https://github.com/nicoverbruggen/libron) | Libron and [Readerly](https://github.com/nicoverbruggen/readerly) are adaptations by Nico Verbruggen, based on [Newsreader](https://github.com/productiontype/Newsreader) by the Newsreader Project Authors. |
 | [Sourcerer](https://github.com/nicoverbruggen/sourcerer) | Adaptation by Nico Verbruggen, based on Source Serif 4 by Adobe. |
 | NV Ancizar Serif | [Ancizar Serif](https://github.com/UNAL-OMD/UNAL-Ancizar), by the Ancizar Serif Project Authors. |
+| [Amaron](https://github.com/nicoverbruggen/amaron) | Adaptation of Bitter by Nico Verbruggen. See the [Amaron license](../assets/notices/Amaron-OFL). |
 | NV Bitter | [Bitter](https://github.com/solmatas/BitterPro), by the Bitter Project Authors. |
 | NV Charis | Charis, by [SIL Global](https://www.sil.org/). |
 | NV Garamond | [EB Garamond](https://github.com/octaviopardo/EBGaramond12), by the EB Garamond Project Authors, with RCS citation glyphs by Deborah Khodanovich. |

@@ -1,8 +1,9 @@
 #include "ui/controls/text.h"
+#include "ui/style/widget_theme.h"
 #include "modals.h"
 #include "platform/api/display_refresh.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/fonts.h"
 #include "support/strings.h"
 #include <QGridLayout>
@@ -24,7 +25,7 @@ PopupCard::PopupCard(QWidget *parent)
     : Panel(parent, Edges(Qt::TopEdge) | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge)
 {
     setEdgeWidth(metrics::notice::cardBorder);
-    readerStyle(this, styles::popup());
+    setChildLooks(this, looks::popup());
     contentRows = new QVBoxLayout(this);
     contentRows->setContentsMargins(metrics::notice::cardMargins);
     contentRows->setSpacing(metrics::notice::cardGap);
@@ -49,10 +50,10 @@ PopupCard::Heading PopupCard::heading(const QString &text, const QString &descri
         result->setWordWrap(true);
         result->setBalancedWrapping(true);
         result->setAlignment(Qt::AlignCenter);
-        readerStyle(result,
-                    styles::font(bold ? int(metrics::chrome::labelText)
-                                      : int(metrics::chrome::descriptionText),
-                                 bold));
+        setTreeLook(result,
+                    looks::font(bold ? int(metrics::notice::titleText)
+                                     : int(metrics::notice::descriptionText),
+                                bold));
         rows->addWidget(result);
         return result;
     };
@@ -87,7 +88,7 @@ QLabel *PopupCard::message(const QString &text, const QString &name)
 QLabel *PopupCard::title(const QString &text, const QString &name)
 {
     auto *label = message(text, name);
-    readerStyle(label, styles::font(metrics::chrome::labelText, true));
+    setTreeLook(label, looks::font(metrics::chrome::labelText, true));
     return label;
 }
 
@@ -110,7 +111,7 @@ void PopupCard::image(const QImage &image)
     artwork->setVisible(!image.isNull());
 }
 
-void PopupCard::adaptiveActions(const QVector<QPushButton *> &buttons)
+void PopupCard::adaptiveActions(const QVector<ActionButton *> &buttons)
 {
     Q_ASSERT(!actionRows && !buttons.isEmpty() && buttons.size() <= 2);
     actionButtons = buttons;
@@ -122,11 +123,11 @@ void PopupCard::adaptiveActions(const QVector<QPushButton *> &buttons)
 }
 
 namespace {
-class ModalButton final : public Button
+class ModalButton final : public ActionButton
 {
 public:
     ModalButton(const ModalAction &action, bool primary, QWidget *parent)
-        : Button(action.text, parent)
+        : ActionButton(action.text, parent)
     {
         setObjectName(action.name);
         setFocusPolicy(Qt::StrongFocus);
@@ -156,10 +157,10 @@ protected:
     {
         QPainter painter(this);
         const auto paper = palette().color(QPalette::Window);
-        const auto ink = palette().color(isEnabled() ? QPalette::WindowText : QPalette::Mid);
+        const auto ink = labelInk(this);
         painter.fillRect(rect(), isEnabled() && isDown() ? sectionColor(this) : paper);
         auto edges = topDivider ? Edges(Qt::TopEdge) : Edges{};
-        if (property("reader_modal_left_rule").toBool())
+        if (hasModalLeftRule(this))
             edges |= Qt::LeftEdge;
         paintEdges(painter, rect(), edges, dividerColor(this), metrics::control::border);
         painter.setFont(font());
@@ -213,6 +214,15 @@ void PopupCard::updateListDividers()
                     option->setPresentation(presentation);
                 }
                 previousBottom = true;
+            } else if (auto *button = dynamic_cast<CaptionButton *>(widget);
+                       button && (button->rules() & Qt::BottomEdge)) {
+                auto rules = button->rules();
+                if (top)
+                    rules |= Qt::TopEdge;
+                else
+                    rules &= ~Edges(Qt::TopEdge);
+                button->setRule(rules);
+                previousBottom = true;
             } else if (auto *list = dynamic_cast<RadioList *>(widget)) {
                 list->setTopDivider(top);
                 previousBottom = !list->options().isEmpty()
@@ -264,7 +274,7 @@ void PopupCard::fitToWidth(int width)
         artwork->setFixedHeight(size.height());
     }
     if (actionRows) {
-        QVector<QPushButton *> visible;
+        QVector<ActionButton *> visible;
         int longest = 0;
         for (auto *button : actionButtons) {
             if (button->isHidden())
@@ -297,7 +307,7 @@ void PopupCard::fitToWidth(int width)
             std::reverse(visible.begin(), visible.end());
         for (int index = 0; index < visible.size(); ++index) {
             auto *button = visible[index];
-            button->setProperty("reader_modal_left_rule", !stacked && index > 0);
+            button->setModalLeftRule(!stacked && index > 0);
             actionRows->addWidget(button, 1);
         }
         const int buttonWidth = visible.isEmpty() ? textWidth
@@ -326,13 +336,22 @@ void PopupCard::fitToWidth(int width)
         label->setMaximumHeight(QWIDGETSIZE_MAX);
         label->setFixedHeight(qMax(0, label->heightForWidth(textWidth)));
     }
-    // A changed label invalidates its own layout immediately, but the parent
-    // layout still caches the heading widget's height until LayoutRequest is
-    // delivered. fitCard() can run in that same callback, so invalidate the
-    // enclosing widget measurements before asking for the card's height.
-    for (auto *widget : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
-        if (widget->layout())
-            widget->updateGeometry();
+    // Lay the rows out once at this width before measuring. A row such as
+    // ControlRow arranges its caption for its width when its layout runs, and
+    // its height depends on that arrangement. A card that is not shown yet
+    // gets no resize events, so the nested layouts run here, parents before
+    // children.
+    contentRows->setGeometry(rect());
+    for (auto *widget : findChildren<QWidget *>())
+        if (auto *layout = widget->layout(); layout && !widget->isHidden())
+            layout->setGeometry(widget->rect());
+    // A changed label or row invalidates only its own layout and its parent's.
+    // The layouts above them keep the heights they measured before, so clear
+    // every measurement in the card before asking for its height.
+    for (auto *widget : findChildren<QWidget *>())
+        widget->updateGeometry();
+    for (auto *layout : findChildren<QLayout *>())
+        layout->invalidate();
     // Measure nested wrapped content at the fixed width. adjustSize() uses
     // the layout's natural width and can leave too little height for a footer.
     const int height = contentRows->hasHeightForWidth() ? contentRows->totalHeightForWidth(width)
@@ -376,8 +395,7 @@ void PopupCard::fitToHeight(int height, int fallbackWidth)
             if (auto *overlay = dynamic_cast<ModalOverlay *>(parentWidget()))
                 overlay->centerCard();
         };
-        connect(rowPager->previous, &QPushButton::clicked, this, [turn] { turn(-1); });
-        connect(rowPager->next, &QPushButton::clicked, this, [turn] { turn(1); });
+        rowPager->onTurn(this, [turn](int direction) { turn(direction); });
     }
     // The pager sits above the actions, or last when the card has none.
     contentRows->removeWidget(rowPager);
@@ -494,7 +512,7 @@ ButtonFeedback::ButtonFeedback(QWidget *parent) : ModalOverlay(parent), hideTime
     setInputBarrier(false);
     setAttribute(Qt::WA_TransparentForMouseEvents);
     label = card()->message({}, "buttonFeedbackText");
-    readerStyle(label, styles::font(metrics::chrome::labelText));
+    setTreeLook(label, looks::font(metrics::chrome::labelText));
     hideTimer.setSingleShot(true);
     hideTimer.setInterval(1500);
     connect(&hideTimer, &QTimer::timeout, this, &QWidget::hide);
@@ -538,12 +556,11 @@ void ButtonFeedback::hideEvent(QHideEvent *event)
     ModalOverlay::hideEvent(event);
 }
 
-ModalOverlay::ModalOverlay(QWidget *parent) : QWidget(parent)
+ModalOverlay::ModalOverlay(QWidget *parent) : QWidget(parent), WidgetTraits(this)
 {
     setObjectName("modalBackdrop");
-    setProperty("reader_popup_overlay", true);
-    // Override the reader's general QWidget background, not its child controls.
-    readerStyle(this, "QWidget[reader_popup_overlay=\"true\"]{background:transparent;}");
+    // Clear the root's paper on the backdrop, not on its child controls.
+    setLook(this, Look().transparent());
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_NoMousePropagation);
     content = new PopupCard(this);
@@ -729,7 +746,7 @@ void ModalOverlay::setDelayedProgress(bool active, qint64 elapsedMilliseconds, i
         loadingProgress->setObjectName("applyingProgress");
         content->rows()->addWidget(loadingProgress);
         loadingProgress->hide();
-        setProperty("reader_standard_modal", true);
+        setStandardModal(true);
     }
     const bool showBar = active && elapsedMilliseconds >= 1000;
     const bool wasVisible = isVisible();
@@ -756,7 +773,7 @@ void ModalOverlay::resizeEvent(QResizeEvent *)
 {
     if (fitChoiceContents) {
         fitChoiceContents(true);
-    } else if (property("reader_standard_modal").toBool()) {
+    } else if (isStandardModal()) {
         // Qt delivers the first resize before showing the dialog, after its
         // caller has finished adding rows, setting styles and choosing actions.
         fitCard();
@@ -802,15 +819,13 @@ bool ModalOverlay::focusNextPrevChild(bool next)
     return true;
 }
 
-void setModalActionPrimary(QPushButton *button, bool primary)
+void setModalActionPrimary(ActionButton *button, bool primary)
 {
-    button->setProperty("reader_primary_action", primary);
-    readerStyle(button,
-                "QPushButton{border:none;padding:0;min-height:0;"
-                        + styles::font(metrics::chrome::labelText, primary) + "}");
+    button->setPrimaryAction(primary);
+    setLook(button, looks::font(metrics::chrome::labelText, primary).bare());
 }
 
-QPushButton *makeModalButton(QWidget *parent, const ModalAction &action, bool primary)
+ActionButton *makeModalButton(QWidget *parent, const ModalAction &action, bool primary)
 {
     return new ModalButton(action, primary, parent);
 }
@@ -824,7 +839,7 @@ NoticeModal::NoticeModal(QWidget *parent, const ModalContent &content, const Mod
     description = heading.description;
     primary = makeModalButton(card(), action, true);
     card()->adaptiveActions({ primary });
-    setProperty("reader_standard_modal", true);
+    setStandardModal(true);
 }
 
 ChoiceModal::ChoiceModal(QWidget *parent, const ModalContent &content,
@@ -838,7 +853,7 @@ ChoiceModal::ChoiceModal(QWidget *parent, const ModalContent &content,
     secondary = makeModalButton(card(), secondaryAction, false);
     primary = makeModalButton(card(), primaryAction, true);
     card()->adaptiveActions({ secondary, primary });
-    setProperty("reader_standard_modal", true);
+    setStandardModal(true);
 }
 
 QLineEdit *ChoiceModal::addPageKeypad(const QString &prefix, const QString &placeholder)
@@ -847,9 +862,13 @@ QLineEdit *ChoiceModal::addPageKeypad(const QString &prefix, const QString &plac
     auto *content = card();
     auto *entry = new QWidget(content);
     auto *layout = new QVBoxLayout(entry);
-    layout->setContentsMargins(chrome::inset, 0, chrome::inset,
-                               metrics::notice::cardMargins.bottom());
-    ui::readerStyle(descriptionLabel(), ui::styles::font(chrome::labelText));
+    // A short screen has no height to spare, and the keypad stays on the
+    // page of its input.
+    const int bottom = parentWidget()->height() >= ui::px(900)
+            ? int(metrics::notice::cardMargins.bottom())
+            : ui::px(20);
+    layout->setContentsMargins(chrome::inset, 0, chrome::inset, bottom);
+    ui::setTreeLook(descriptionLabel(), ui::looks::font(chrome::labelText));
     layout->setSpacing(metrics::notice::cardGap);
     auto *number = new QLineEdit(entry);
     number->setObjectName(prefix + "Number");
@@ -857,9 +876,7 @@ QLineEdit *ChoiceModal::addPageKeypad(const QString &prefix, const QString &plac
     number->setAttribute(Qt::WA_InputMethodEnabled, false);
     number->setAlignment(Qt::AlignCenter);
     number->setMinimumHeight(chrome::actionHeight);
-    ui::readerStyle(number,
-                    "QLineEdit{border:1px solid palette(mid);background:palette(window);"
-                            + ui::styles::font(chrome::labelText) + "}");
+    ui::setLook(number, ui::looks::font(chrome::labelText).edged(1, ui::Tone::Disabled));
     number->setPlaceholderText(placeholder);
     primaryButton()->setEnabled(false);
     layout->addWidget(number);
@@ -883,16 +900,15 @@ QLineEdit *ChoiceModal::addPageKeypad(const QString &prefix, const QString &plac
                                        number->insert(value);
                                });
         button->setFocusPolicy(Qt::NoFocus);
-        ui::readerStyle(
-                button,
-                QString("QPushButton{border:%1px solid palette(mid);border-radius:%2px;min-height:%3px;max-height:%3px;"
-                        "background:palette(window);color:palette(window-text);padding:0;")
-                                .arg(int(ui::px(2)))
-                                .arg(int(ui::px(12)))
-                                .arg(columns == 6 ? ui::px(80) : int(chrome::actionHeight))
-                        + ui::styles::font(i == 9 ? int(chrome::descriptionText)
-                                                  : int(chrome::queryText))
-                        + "}QPushButton:pressed{background:palette(midlight);}");
+        auto key = ui::looks::font(i == 9 ? int(chrome::descriptionText) : int(chrome::queryText))
+                           .edged(ui::px(2), ui::Tone::Disabled)
+                           .rounded(ui::px(12))
+                           .fixedHeight(columns == 6 ? ui::px(80) : int(chrome::actionHeight))
+                           .filled(ui::Tone::Paper)
+                           .inked(ui::Tone::Ink)
+                           .padded(0);
+        key.pressed.fill = ui::Tone::Pressed;
+        ui::setLook(button, key);
         if (i == 9) {
             button->setText(strings::get("search_panel.clear_number"));
             button->setAccessibleName(strings::get("search_panel.clear_page"));
@@ -913,11 +929,11 @@ PopupWindow::PopupWindow(QWidget *source, bool dark)
     if (source)
         background = source->grab();
     setWindowModality(Qt::ApplicationModal);
-    setProperty("reader_dark", dark);
+    WidgetTheme::setDark(this, dark);
     const auto colors = readerPalette(palette(), dark, interfacePalette(this));
     setPalette(colors);
     setFont(interfaceFont());
-    readerStyle(this, styles::reader());
+    styleRoot(this);
     overlay = new ModalOverlay(this);
     overlay->show();
 }

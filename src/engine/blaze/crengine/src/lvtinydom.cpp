@@ -3110,12 +3110,10 @@ bool tinyNodeCollection::loadNodeData(lUInt16 type, ldomNode ** list, int nodeco
                 // list[i] will be freed in the caller method.
                 return false;
             }
-            if ( list[i][j].isElement() ) {
-                // will be set by loadStyles/updateStyles
-                //list[i][j]._data._pelem._styleIndex = 0;
-                setNodeFontIndex( list[i][j]._handle._dataIndex, 0 );
-                //list[i][j]._data._pelem._fontIndex = 0;
-            }
+            // Blaze: do not call setNodeFontIndex(..., 0) here. loadNodeData() runs before
+            // _styleStorage.load(), so writing into _styleStorage allocates zeroed chunks that
+            // compact() can swap into the cache file over saved styles for large documents.
+            // updateLoadedStyles() initializes every element's font index after styles load.
         }
     }
     return true;
@@ -3727,7 +3725,6 @@ void ldomDataStorageManager::compact( lUInt32 reservedSpace, const ldomTextStora
             printf("             consider setting or increasing 'cre_storage_size_factor'\n");
             _maxSizeReachedWarned = true; // warn only once
         }
-        _owner->setCacheFileStale(true); // we may write: consider cache file stale
         // do compacting
         lUInt32 sumsize = reservedSpace;
         for ( ldomTextStorageChunk * p = _recentChunk; p; p = p->_nextRecent ) {
@@ -3740,6 +3737,12 @@ void ldomDataStorageManager::compact( lUInt32 reservedSpace, const ldomTextStora
 				if ( !_cache )
 					_owner->createCacheFile();
 				if ( _cache ) {
+					// Blaze: only a chunk that is written makes the cache file stale. A
+					// saved chunk is in the file already, and dropping it from memory
+					// changes nothing there. Upstream marks the file stale on every
+					// compaction, which restarts the staged save.
+					if ( p->_buf && !p->_saved )
+						_owner->setCacheFileStale(true);
 					if ( !p->swapToCache(true) ) {
 						// Blaze: keep the chunk in memory when the cache file cannot take it.
 						// Upstream calls crFatalError(111).
@@ -4794,6 +4797,31 @@ static void writeSVGNode( LVStream * stream, ldomNode * node, bool forward_node_
 
 static void addAtImportCssFiles(ldomDocument * document, lString32 cssFile, lString32Collection & cssFiles); // defined just below writeNodeEx()
 
+// Blaze: an EPUB fragment can have several sheets before its body. Pass a file
+// path for a link, or the base directory and node for an embedded sheet.
+// Plain HTML and FB2 still use their original single <stylesheet> child.
+template <typename Visitor>
+static void forEachHeadSheet(ldomNode * owner, Visitor visit)
+{
+    bool fragment = owner->getNodeId() == el_DocFragment;
+    if (fragment && owner->hasAttribute(attr_StyleSheet))
+        visit(owner->getAttributeValue(attr_StyleSheet), nullptr);
+    for (int i = 0; i < owner->getChildCount(); ++i) {
+        ldomNode * sheet = owner->getChildNode(i);
+        if (!sheet || sheet->getNodeId() != el_stylesheet)
+            break;
+        if (fragment && sheet->hasAttribute(attr_media) &&
+                !LVMatchesMedia(sheet->getAttributeValue(attr_media), owner->getDocument()))
+            continue;
+        if (fragment && sheet->hasAttribute(attr_StyleSheet))
+            visit(sheet->getAttributeValue(attr_StyleSheet), nullptr);
+        else
+            visit(sheet->getAttributeValue(attr_href), sheet);
+        if (!fragment)
+            break;
+    }
+}
+
 static void writeNodeEx( LVStream * stream, ldomNode * node, lString32Collection & cssFiles, LVStream * extra_stream, int wflags=0,
     ldomXPointerEx startXP=ldomXPointerEx(), ldomXPointerEx endXP=ldomXPointerEx(), int indentBaseLevel=-1,
     ldomXPointerEx * currentXP=NULL, const ldomXPointerEx * startNodeXP=NULL, const ldomXPointerEx * endNodeXP=NULL)
@@ -5324,35 +5352,27 @@ static void writeNodeEx( LVStream * stream, ldomNode * node, lString32Collection
             ldomNode *pnode = node->getParentNode();
             for ( ; pnode && !pnode->isNull() && !pnode->isRoot(); pnode = pnode->getParentNode() ) {
                 if ( pnode->getNodeId() == el_DocFragment || pnode->getNodeId() == el_body ) {
-                    // The CSS file in StyleSheet="" attribute was the first one seen by
-                    // crengine, so add it first to cssFiles
-                    if (pnode->hasAttribute(attr_StyleSheet) ) {
-                        lString32 cssFile = pnode->getAttributeValue(attr_StyleSheet);
-                        if (!cssFiles.contains(cssFile)) {
-                            cssFiles.add(cssFile);
-                            addAtImportCssFiles(node->getDocument(), cssFile, cssFiles);
+                    forEachHeadSheet(pnode, [&](lString32 path, ldomNode * sheet) {
+                        if (!sheet) {
+                            if (!cssFiles.contains(path)) {
+                                cssFiles.add(path);
+                                addAtImportCssFiles(node->getDocument(), path, cssFiles);
+                            }
+                            return;
                         }
-                    }
-                    // And then the CSS files in @import in the <stylesheet> element
-                    if ( pnode->getChildCount() > 0 ) {
-                        ldomNode *styleNode = pnode->getFirstChild();
-                        if ( styleNode && styleNode->getNodeId()==el_stylesheet ) {
-                            // Do as done above
-                            lString8 txt = pnode->getText8();
-                            const char * s = txt.c_str();
-                            while (true) {
-                                lString8 import_file;
-                                if ( ! LVProcessStyleSheetImport( s, import_file, node->getDocument() ) ) {
-                                    break;
-                                }
-                                lString32 cssFile = LVCombinePaths( pnode->getAttributeValue(attr_href), Utf8ToUnicode(import_file) );
-                                if ( !cssFile.empty() && !cssFiles.contains(cssFile) ) {
-                                    cssFiles.add(cssFile);
-                                    addAtImportCssFiles(node->getDocument(), cssFile, cssFiles);
-                                }
+                        lString8 txt = sheet->getText8();
+                        const char * s = txt.c_str();
+                        while (true) {
+                            lString8 import_file;
+                            if (!LVProcessStyleSheetImport(s, import_file, node->getDocument()))
+                                break;
+                            lString32 cssFile = LVCombinePaths(path, Utf8ToUnicode(import_file));
+                            if (!cssFile.empty() && !cssFiles.contains(cssFile)) {
+                                cssFiles.add(cssFile);
+                                addAtImportCssFiles(node->getDocument(), cssFile, cssFiles);
                             }
                         }
-                    }
+                    });
                 }
             }
         }
@@ -5585,6 +5605,24 @@ private:
     int _nestingLevel;
 };
 
+void ldomDocument::setKoblazeRelativeFontSizes( bool relative )
+{
+    if ( relative == _koblazeRelativeFontSizes )
+        return;
+    _koblazeRelativeFontSizes = relative;
+    // The root style comes from setRenderProps(), which runs at the next
+    // render. Update it now, so that styles computed before then use it too.
+    if ( _def_style.isNull() || _def_font.isNull() )
+        return;
+    css_style_rec_t * copy = new css_style_rec_t( *_def_style.get() );
+    copy->refCount = 0;
+    copy->hash = 0;
+    css_style_ref_t s( copy );
+    s->font_size = relative ? css_length_t(css_val_urem, 256)
+                            : css_length_t(css_val_screen_px, _def_font->getSize());
+    _def_style = s;
+}
+
 /// renders (formats) document in memory
 bool ldomDocument::setRenderProps( int width, int dy, bool /*showCover*/, int /*y0*/, font_ref_t def_font, int def_interline_space, CRPropRef props )
 {
@@ -5617,6 +5655,9 @@ bool ldomDocument::setRenderProps( int width, int dy, bool /*showCover*/, int /*
     s->list_style_position = css_lsp_outside;
     s->font_family = def_font->getFontFamily();
     s->font_size = css_length_t(css_val_screen_px, def_font->getSize()); // we use screen_px, as we got the real font size from FontManager
+    // Blaze: see setKoblazeRelativeFontSizes(). 1 urem is the default font.
+    if ( _koblazeRelativeFontSizes )
+        s->font_size = css_length_t(css_val_urem, 256);
     if (!(_docFlags & (DOC_FLAG_REGULAR_FALLBACK_WEIGHT | DOC_FLAG_REGULAR_LIGHT_WEIGHTS)))
         s->font_name = def_font->getTypeFace();
     s->font_weight = 400;
@@ -5920,6 +5961,7 @@ bool ldomDocument::partialRender( ldomNode * node ) {
     _renderedBlockCache.reduceSize(1); // Reduce size to save some checking and trashing time
     LVRendPageList newpages;
     LVRendPageContext context( &newpages, _page_height, _def_font->getSize() );
+    context.koblazeDropBlankPages( _koblazeDropBlankPages );
     renderBlockElement( context, node, 0, base_y, _page_width, _partial_rerendering_usable_left_overflow, _partial_rerendering_usable_right_overflow);
     _renderedBlockCache.restoreSize(); // Restore original cache size
     context.Finalize(); // build the new pages
@@ -6158,13 +6200,19 @@ bool ldomDocument::render( LVRendPageList * pages, LVDocViewCallback * callback,
         int numFinalBlocks = calcFinalBlocks();
         CRLog::info("Final block count: %d", numFinalBlocks);
         context.setCallback(callback, numFinalBlocks);
+        context.koblazeDropBlankPages( _koblazeDropBlankPages );
         //updateStyles();
         CRLog::trace("rendering...");
         _koblazeSpineItemChars = 0;
         _koblazeSliceHasFloats = false;
         _koblazeFirstBlock = NULL;
-        if ( _koblazeSliceFirst > 0 && _koblazeSliceLast > 0 )
+        _koblazeKeepEnd = -1;
+        _koblazeKeepNext = false;
+        _koblazeSliceHadStartMargin = false;
+        if ( _koblazeSliceFirst > 0 && _koblazeSliceLast > 0 ) {
             context.koblazeSkipLinesUntil( &_koblazeFirstBlock );
+            context.koblazeKeepSliceStartMargin( _koblazeKeepSliceStartMargin );
+        }
         try {
             renderBlockElement( context, getRootNode(), 0, y0, width, usable_left_overflow, usable_right_overflow );
             _rendered = true;
@@ -6175,6 +6223,7 @@ bool ldomDocument::render( LVRendPageList * pages, LVDocViewCallback * callback,
             gc();
             CRLog::trace("finalizing... fonts.length=%d", _fonts.length());
             context.Finalize();
+            _koblazeSliceHadStartMargin = context.koblazeHadSliceStartMargin();
             // Blaze: two forced page breaks with nothing between them give a
             // page without height: an empty page before a chapter. The first
             // page of a document never is one, so a host that loads a book in
@@ -9635,12 +9684,8 @@ bool ldomNode::applyNodeStylesheet()
     // the <DocFragment> element:
     //     <DocFragment StyleSheet="path to css file">
     //
-    // For epub and html documents, the content of one or more <head><style>
-    // elements, as well as all (only the 2nd++ for epub) linked css files,
-    // with @import url(), have been put into an added child element:
-    //     <DocFragment><stylesheet>css content</stylesheet><body>...</body></DocFragment>
-    //     <body><stylesheet>css content</stylesheet>...</body>
-
+    // Blaze: parse each sheet separately but keep a single scope for the body.
+    bool pushed = false;
     bool stylesheetChanged = false;
 
     // Remember this DocFragment's index for the duration of CSS
@@ -9648,27 +9693,16 @@ bool ldomNode::applyNodeStylesheet()
     if ( getNodeId() == el_DocFragment )
         getDocument()->setParsingDocFragmentIdx((int)getNodeIndex());
 
-    if ( getNodeId() == el_DocFragment && hasAttribute(attr_StyleSheet) ) {
-        getDocument()->_stylesheet.push();
-        stylesheetChanged = getDocument()->parseStyleSheet(getAttributeValue(attr_StyleSheet));
-        if ( !stylesheetChanged )
-            getDocument()->_stylesheet.pop();
-    }
-    if ( getChildCount() > 0 ) {
-        ldomNode *styleNode = getChildNode(0);
-
-        if ( styleNode && styleNode->getNodeId()==el_stylesheet ) {
-            if ( false == stylesheetChanged) {
-                getDocument()->_stylesheet.push();
-            }
-            if ( getDocument()->parseStyleSheet(styleNode->getAttributeValue(attr_href),
-                                                styleNode->getText()) ) {
-                stylesheetChanged = true;
-            } else if (false == stylesheetChanged) {
-                getDocument()->_stylesheet.pop();
-            }
+    forEachHeadSheet(this, [&](lString32 path, ldomNode * sheet) {
+        if (!pushed) {
+            getDocument()->_stylesheet.push();
+            pushed = true;
         }
-    }
+        stylesheetChanged |= sheet ? getDocument()->parseStyleSheet(path, sheet->getText())
+                                   : getDocument()->parseStyleSheet(path);
+    });
+    if (pushed && !stylesheetChanged)
+        getDocument()->_stylesheet.pop();
 
     if ( getNodeId() == el_DocFragment )
         getDocument()->setParsingDocFragmentIdx(-1);
@@ -9686,18 +9720,14 @@ void ldomNode::gatherStylesheetMatchingRulesets(const lString8 & css, bool inclu
         // (This also handles FB2's <FictionBook><stylesheet> as in ldomDocument::applyDocumentStyleSheet().)
         for ( ldomNode * tmp = this; tmp && !tmp->isNull() && !tmp->isRoot(); tmp = tmp->getParentNode() ) {
             lUInt16 nodeId = tmp->getNodeId();
-            if ( nodeId == el_DocFragment && tmp->hasAttribute(attr_StyleSheet) ) {
-                LVImportStylesheetParser parser(getDocument());
-                parser.gatherNodeMatchingRulesets(tmp->getAttributeValue(attr_StyleSheet), this, matches);
-            }
             if ( nodeId == el_DocFragment || nodeId == el_body || nodeId == el_FictionBook) {
-                if ( tmp->getChildCount() > 0 ) {
-                    ldomNode *styleNode = tmp->getChildNode(0);
-                    if ( styleNode && styleNode->getNodeId()==el_stylesheet ) {
-                        LVImportStylesheetParser parser(getDocument());
-                        parser.gatherNodeMatchingRulesets(styleNode->getAttributeValue(attr_href), styleNode->getText(), cs8("head styles"), this, matches);
-                    }
-                }
+                forEachHeadSheet(tmp, [&](lString32 path, ldomNode * sheet) {
+                    LVImportStylesheetParser parser(getDocument());
+                    if (sheet)
+                        parser.gatherNodeMatchingRulesets(path, sheet->getText(), cs8("head styles"), this, matches);
+                    else
+                        parser.gatherNodeMatchingRulesets(path, this, matches);
+                });
             }
         }
     }
@@ -10760,6 +10790,20 @@ ldomXPointer ldomDocument::createXPointer( lvPoint pt, int direction, bool stric
         startNode = getRootNode();
     }
     ldomNode * finalNode = startNode->elementFromPoint( pt, direction );
+    // Blaze: the exact walk can miss vertical text beyond a stored box's
+    // horizontal width. Find the block by column offset and let the strict
+    // test below check the formatted inline extent.
+    if ( (!finalNode || finalNode->getRendMethod() != erm_final) && !fromNode
+            && direction == PT_DIR_EXACT && strictBounds && pt.x < getPageHeight() ) {
+        ldomNode * candidate = startNode->elementFromPoint( pt, PT_DIR_SCAN_FORWARD );
+        if ( candidate && candidate->getRendMethod() == erm_final
+                && css_wm_is_vertical(resolveSelectionWritingMode(candidate)) ) {
+            lvRect box;
+            candidate->getAbsRect( box );
+            if ( pt.x >= box.left && pt.y >= box.top && pt.y < box.bottom )
+                finalNode = candidate;
+        }
+    }
     if ( fromNode )
         pt = orig_pt; // restore orig pt
     if ( !finalNode ) {
@@ -10990,7 +11034,11 @@ ldomXPointer ldomDocument::createXPointer( lvPoint pt, int direction, bool stric
         // frmline->x is text indentation (+ possibly leading space if text
         // centered or right aligned)
         if (strictBounds) {
-            if (x < 0 || x > frmline->width) { // pt is before or after formatted text: nothing there
+            // Blaze: a vertical line's width can hold the column thickness.
+            // Its inline end measures the formatted text along the column.
+            const int inlineWidth = css_wm_is_vertical(txtform->GetWritingMode())
+                ? frmline->inline_end - frmline->x : frmline->width;
+            if (x < 0 || x > inlineWidth) { // pt is before or after formatted text: nothing there
                 return ptr;
             }
         }
@@ -14201,7 +14249,8 @@ static bool buildForwardEnhancedSearchBlock(const ldomXPointerEx & start, const 
         if (!allowAcrossTextNodes)
             break;
         ldomXPointerEx next(pos);
-        if (!next.nextVisibleText(true))
+        // Blaze: finish the buffer at a visible <br> before folding the next word.
+        if (!next.nextVisibleText(true, true))
             break;
         pos = next;
     }
@@ -14211,13 +14260,13 @@ static bool buildForwardEnhancedSearchBlock(const ldomXPointerEx & start, const 
 
 // Blaze: search preparation for callers outside the engine. It folds the pattern
 // and builds the text blocks the same way as findText().
-lString32 ldomFoldSearchPattern(const lString32 & pattern, lUInt32 flags)
+lString32 ldomFoldSearchPattern(const lString32 & pattern, lUInt32 flags, bool caseInsensitive)
 {
-    return buildFoldedFindTextPattern(pattern, true, flags);
+    return buildFoldedFindTextPattern(pattern, caseInsensitive, flags);
 }
 
 bool ldomPrepareSearchBlock(ldomXPointerEx & next, const ldomXPointerEx & end,
-                           lString32 & text, LVArray<ldomSearchOrigin> & origins, lUInt32 flags)
+                           lString32 & text, LVArray<ldomSearchOrigin> & origins, lUInt32 flags, bool caseInsensitive)
 {
     text.clear();
     origins.clear();
@@ -14226,7 +14275,7 @@ bool ldomPrepareSearchBlock(ldomXPointerEx & next, const ldomXPointerEx & end,
     if (!next.isText() && !next.nextVisibleText())
         return false;
     EnhancedSearchBlockBuffer buffer;
-    if (!buildForwardEnhancedSearchBlock(next, end, true, flags, buffer))
+    if (!buildForwardEnhancedSearchBlock(next, end, caseInsensitive, flags, buffer))
         return false;
     text = buffer.text;
     for (int i = 0; i < buffer.origins.length(); ++i)
@@ -14252,7 +14301,8 @@ static bool buildReverseEnhancedSearchBlock(const ldomXPointerEx & end, const ld
         // text node in that block that still belongs to the caller-provided range.
         while (true) {
             ldomXPointerEx prev(first);
-            if (!prev.prevVisibleText(true))
+            // Blaze: rewind only as far as the preceding visible <br>.
+            if (!prev.prevVisibleText(true, true))
                 break;
             if (prev.getThisBlockNode() != block)
                 break;
@@ -14279,7 +14329,7 @@ static bool buildReverseEnhancedSearchBlock(const ldomXPointerEx & end, const ld
         firstNode = false;
         if (pos.getNode() == end.getNode())
             break;
-        if (!pos.nextVisibleText(true))
+        if (!pos.nextVisibleText(true, true))
             break;
     }
     flushFindTextCanonicalUnits(buffer.pendingCanonicalUnits, searchFlags, buffer.text, &buffer.origins);
@@ -15557,12 +15607,12 @@ bool ldomXPointerEx::isVisibleFinal()
 }
 
 /// move to next visible text node
-bool ldomXPointerEx::nextVisibleText( bool thisBlockOnly )
+bool ldomXPointerEx::nextVisibleText( bool thisBlockOnly, bool stopAtBreak )
 {
     ldomXPointerEx backup;
     if ( thisBlockOnly )
         backup = *this;
-    while ( nextText(thisBlockOnly) ) {
+    while ( nextText(thisBlockOnly, stopAtBreak) ) {
         if ( isVisible() )
             return true;
     }
@@ -15648,8 +15698,15 @@ bool ldomXPointerEx::nextTextOrImage( bool thisBlockOnly )
     }
 }
 
+// Blaze: check for a hard line break while walking between text nodes.
+// A <br> hidden by its own style or an ancestor does not end a word.
+static bool isVisibleBreak( ldomXPointerEx & pos )
+{
+    return pos.getNode()->getEffectiveNodeId() == el_br && pos.isVisible();
+}
+
 /// move to next text node
-bool ldomXPointerEx::nextText( bool thisBlockOnly )
+bool ldomXPointerEx::nextText( bool thisBlockOnly, bool stopAtBreak )
 {
     ldomNode * block = NULL;
     if ( thisBlockOnly )
@@ -15658,14 +15715,20 @@ bool ldomXPointerEx::nextText( bool thisBlockOnly )
     while ( firstChild() ) {
         if ( isText() )
             return (!thisBlockOnly || getThisBlockNode()==block);
+        if ( stopAtBreak && isVisibleBreak(*this) )
+            return false;
     }
     for (;;) {
         while ( nextSibling() ) {
             if ( isText() )
                 return (!thisBlockOnly || getThisBlockNode()==block);
+            if ( stopAtBreak && isVisibleBreak(*this) )
+                return false;
             while ( firstChild() ) {
                 if ( isText() )
                     return (!thisBlockOnly || getThisBlockNode()==block);
+                if ( stopAtBreak && isVisibleBreak(*this) )
+                    return false;
             }
         }
         if ( !parent() )
@@ -15674,7 +15737,7 @@ bool ldomXPointerEx::nextText( bool thisBlockOnly )
 }
 
 /// move to previous text node
-bool ldomXPointerEx::prevText( bool thisBlockOnly )
+bool ldomXPointerEx::prevText( bool thisBlockOnly, bool stopAtBreak )
 {
     ldomNode * block = NULL;
     if ( thisBlockOnly )
@@ -15684,9 +15747,13 @@ bool ldomXPointerEx::prevText( bool thisBlockOnly )
         while ( prevSibling() ) {
             if ( isText() )
                 return  (!thisBlockOnly || getThisBlockNode()==block);
+            if ( stopAtBreak && isVisibleBreak(*this) )
+                return false;
             while ( lastChild() ) {
                 if ( isText() )
                     return (!thisBlockOnly || getThisBlockNode()==block);
+                if ( stopAtBreak && isVisibleBreak(*this) )
+                    return false;
             }
         }
         if ( !parent() )
@@ -15695,12 +15762,12 @@ bool ldomXPointerEx::prevText( bool thisBlockOnly )
 }
 
 /// move to previous visible text node
-bool ldomXPointerEx::prevVisibleText( bool thisBlockOnly )
+bool ldomXPointerEx::prevVisibleText( bool thisBlockOnly, bool stopAtBreak )
 {
     ldomXPointerEx backup;
     if ( thisBlockOnly )
         backup = *this;
-    while ( prevText( thisBlockOnly ) )
+    while ( prevText( thisBlockOnly, stopAtBreak ) )
         if ( isVisible() )
             return true;
     if ( thisBlockOnly )
@@ -15709,13 +15776,13 @@ bool ldomXPointerEx::prevVisibleText( bool thisBlockOnly )
 }
 
 /// move to previous visible char
-bool ldomXPointerEx::prevVisibleChar( bool thisBlockOnly )
+bool ldomXPointerEx::prevVisibleChar( bool thisBlockOnly, bool stopAtBreak )
 {
     if ( isNull() )
         return false;
     if ( !isText() || !isVisible() || _data->getOffset()==0 ) {
         // move to previous text
-        if ( !prevVisibleText(thisBlockOnly) )
+        if ( !prevVisibleText(thisBlockOnly, stopAtBreak) )
             return false;
         ldomNode * node = getNode();
         lString32 text = node->getText();
@@ -15727,13 +15794,13 @@ bool ldomXPointerEx::prevVisibleChar( bool thisBlockOnly )
 }
 
 /// move to next visible char
-bool ldomXPointerEx::nextVisibleChar( bool thisBlockOnly )
+bool ldomXPointerEx::nextVisibleChar( bool thisBlockOnly, bool stopAtBreak )
 {
     if ( isNull() )
         return false;
     if ( !isText() || !isVisible() ) {
         // move to next text
-        if ( !nextVisibleText(thisBlockOnly) )
+        if ( !nextVisibleText(thisBlockOnly, stopAtBreak) )
             return false;
         _data->setOffset( 0 );
         return true;
@@ -15743,7 +15810,7 @@ bool ldomXPointerEx::nextVisibleChar( bool thisBlockOnly )
     int textLen = text.length();
     if ( _data->getOffset() == textLen ) {
         // move to next text
-        if ( !nextVisibleText(thisBlockOnly) )
+        if ( !nextVisibleText(thisBlockOnly, stopAtBreak) )
             return false;
         _data->setOffset( 0 );
         return true;
@@ -17401,6 +17468,9 @@ void ldomDocumentFragmentWriter::OnAttribute( const lChar32 * nsname, const lCha
             else if ( !lStr_cmp(attrname, "class") )
                 htmlClass = attrvalue;
         }
+        else if (headStyleState && !lStr_cmp(attrname, "media")) {
+            headSheets.back().media = attrvalue;
+        }
         else if ( styleDetectionState ) {
             // We won't include this <link/> element in the DOM, but we'll include the
             // stylesheet href in an inner element. We need to analyze and remember some
@@ -17440,8 +17510,10 @@ ldomNode * ldomDocumentFragmentWriter::OnTagOpen( const lChar32 * nsname, const 
             tmpStylesheetLink.clear();
             tmpStylesheetMediaCondition.clear();
         }
-        else if ( !lStr_cmp(tagname, "style") )
+        else if ( !lStr_cmp(tagname, "style") ) {
+            headSheets.emplace_back();
             headStyleState = 1;
+        }
         else if ( !lStr_cmp(tagname, "html") ) {
             insideHtmlTag = true;
             htmlDir.clear();
@@ -17456,39 +17528,28 @@ ldomNode * ldomDocumentFragmentWriter::OnTagOpen( const lChar32 * nsname, const 
     // document) a <DocFragment> wrapping that <body>. It may end up as:
     //
     //   <DocFragment StyleSheet="OEBPS/Styles/main.css" id="_doc_fragment_2">
-    //     <stylesheet href="OEBPS/Text/">
-    //       @import url("../Styles/other.css");
-    //       @import url(path_to_3rd_css_file) screen and (color);
-    //       here is <HEAD><STYLE> content
-    //     </stylesheet>
+    //     <stylesheet href="OEBPS/Text/">here is <HEAD><STYLE> content</stylesheet>
+    //     <stylesheet StyleSheet="OEBPS/Styles/other.css" media="screen and (color)"/>
     //     <body>
     //       here is original <BODY> content
     //     </body>
     //   </DocFragment>
     //
-    // (Why one css file link in an attribute and others in the tag?
-    // I suppose it's because attribute values are hashed and stored only
-    // once, so it saves space in the DOM/cache for documents with many
-    // fragments and a single CSS link, which is the most usual case.)
 
     if ( !insideTag && baseTag==tagname ) { // with EPUBs: baseTag="body"
+        headStyleState = 0;
         insideTag = true;
         baseTagMet = true;
         if ( !baseTagReplacement.empty() ) { // with EPUBs: baseTagReplacement="DocFragment"
             baseElement = parent->OnTagOpen(U"", baseTagReplacement.c_str()); // start <DocFragment
             lastBaseElement = baseElement;
-            if ( stylesheetLinks.length() > 0 && stylesheetLinksMediaConditions[0].empty() ) {
-                // First <link rel="stylesheet"> has no media= condition: we can add it as an
-                // attribute to our DocFragment, so we may avoid creating a child element
-                // for 2nd++ stylesheets if there aren't any, to save creating a text node
-                // and just use an attribute (but if it has a media=, we'll need to put it
-                // inside the child <stylesheet> element).
-                // Add attribute <DocFragment StyleSheet="path_to_css_1st_file"
-                lString32 stylesheetFile = LVCombinePaths( codeBase, stylesheetLinks[0] );
+            bool firstLink = !headSheets.empty() && !headSheets.front().link.empty() &&
+                             headSheets.front().media.empty();
+            if (firstLink) {
+                // Save a child node in the common case of a single unconditional link.
+                lString32 stylesheetFile = LVCombinePaths(codeBase, headSheets.front().link);
                 parent->OnAttribute(U"", U"StyleSheet", stylesheetFile.c_str() );
                 CRLog::debug("Setting StyleSheet attribute to %s for document fragment", LCSTR(stylesheetFile) );
-                stylesheetLinks.erase(0, 1);
-                stylesheetLinksMediaConditions.erase(0, 1);
             }
             if ( !codeBasePrefix.empty() ) // add attribute <DocFragment id="..html_file_name"
                 parent->OnAttribute(U"", U"id", codeBasePrefix.c_str() );
@@ -17511,38 +17572,26 @@ ldomNode * ldomDocumentFragmentWriter::OnTagOpen( const lChar32 * nsname, const 
                 parent->OnAttribute(U"", U"Source", filePathName.c_str() );
 
             parent->OnTagBody(); // inside <DocFragment>
-            if ( !headStyleText.empty() || stylesheetLinks.length() > 0 ) {
-                // add stylesheet element as child of <DocFragment>: <stylesheet href="...">
+            // Blaze: keep sheet boundaries and media conditions in the DOM.
+            // Parsing one concatenated string loses any @import after a style
+            // rule, and moving links to its start changes the cascade.
+            for (size_t i = firstLink ? 1 : 0; i < headSheets.size(); ++i) {
+                const HeadSheet & sheet = headSheets[i];
+                if (sheet.link.empty() && sheet.text.empty())
+                    continue;
                 parent->OnTagOpen(U"", U"stylesheet");
-                parent->OnAttribute(U"", U"href", codeBase.c_str() );
-                // Add all other <link> stylesheets as @import url() in this element,
-                // before the original <head><style> content.
-                lString32 imports;
-                for (int i = 0; i < stylesheetLinks.length(); i++) {
-                    lString32 import("@import url(\"");
-                    import << stylesheetLinks.at(i);
-                    import << "\")";
-                    if ( !stylesheetLinksMediaConditions.at(i).empty() ) {
-                        import << " ";
-                        import << stylesheetLinksMediaConditions.at(i);
-                    }
-                    import << ";\n";
-                    imports << import;
-                }
-                stylesheetLinks.clear();
-                stylesheetLinksMediaConditions.clear();
-                lString32 styleText = imports + headStyleText;
-                // Add it to <DocFragment><stylesheet>, so it becomes:
-                //   <stylesheet href="...">
-                //     @import url(path_to_css_2nd_file);
-                //     @import url(path_to_css_3rd_file) screen and (color);
-                //     here is <HEAD><STYLE> content
-                //   </stylesheet>
+                if (!sheet.link.empty())
+                    parent->OnAttribute(U"", U"StyleSheet", LVCombinePaths(codeBase, sheet.link).c_str());
+                else
+                    parent->OnAttribute(U"", U"href", codeBase.c_str());
+                if (!sheet.media.empty())
+                    parent->OnAttribute(U"", U"media", sheet.media.c_str());
                 parent->OnTagBody();
-                parent->OnText(styleText.c_str(), styleText.length(), 0);
+                if (!sheet.text.empty())
+                    parent->OnText(sheet.text.c_str(), sheet.text.length(), 0);
                 parent->OnTagClose(U"", U"stylesheet");
-                // done with <DocFragment><stylesheet>...</stylesheet>
             }
+            headSheets.clear();
             // Finally, create <body> and go on.
             // The styles we have just set via <stylesheet> element and
             // StyleSheet= attribute will be applied by this OnTagOpen("body")
@@ -17592,8 +17641,7 @@ void ldomDocumentFragmentWriter::OnTagBody()
     if ( styleDetectionState ) { // <link.../> closing
         // Check we have meet all required attributes, and that nothing made it invalid
         if ( (styleDetectionState & 0x07) && !(styleDetectionState & 0x80) ) {
-            stylesheetLinks.add(tmpStylesheetLink);
-            stylesheetLinksMediaConditions.add(tmpStylesheetMediaCondition);
+            headSheets.push_back({tmpStylesheetLink, tmpStylesheetMediaCondition, lString32()});
         }
         styleDetectionState = 0;
     }
@@ -19079,6 +19127,7 @@ bool ldomDocument::loadCacheFileContent(CacheLoadingCallback * formatCallback, L
     }
     if (progressCallback) progressCallback->OnLoadFileProgress(60);
     CRLog::trace("ldomDocument::loadCacheFileContent() - rect storage");
+    koblazeDropChildRows();
     if ( !_rectStorage.load() ) {
         CRLog::error("Error while loading rect data");
         return false;
@@ -20372,6 +20421,12 @@ void ldomDocument::updateRenderContext()
     lUInt32 stylesheetHash = (((_ua_stylesheet.getHash() * 31) + calcHash(_def_style))*31 + calcHash(_def_font))*31 + getFontFamilyFontsHash();
     // Blaze: prefix weights change advances and pagination even though CSS is unchanged.
     stylesheetHash = stylesheetHash * 31 + getProps()->getIntDef("kobalt.bionic.mode", 0);
+    // Blaze: leaving out blank pages changes pagination, not CSS.
+    stylesheetHash = stylesheetHash * 31 + ( _koblazeDropBlankPages ? 1 : 0 );
+    // Blaze: relative font sizes change the node styles. Leave the hash as it
+    // was without them, so that existing cached layouts stay valid.
+    if ( _koblazeRelativeFontSizes )
+        stylesheetHash = stylesheetHash * 31 + 1;
     // Blaze: paragraphs keep the side allowances they were laid out with.
     stylesheetHash = (stylesheetHash * 31 + _render_usable_left_overflow) * 31 + _render_usable_right_overflow;
     //calcStyleHash( getRootNode(), styleHash );
@@ -20406,6 +20461,12 @@ bool ldomDocument::checkRenderContext()
     lUInt32 stylesheetHash = (((_ua_stylesheet.getHash() * 31) + calcHash(_def_style))*31 + calcHash(_def_font))*31 + getFontFamilyFontsHash();
     // Blaze: prefix weights change advances and pagination even though CSS is unchanged.
     stylesheetHash = stylesheetHash * 31 + getProps()->getIntDef("kobalt.bionic.mode", 0);
+    // Blaze: leaving out blank pages changes pagination, not CSS.
+    stylesheetHash = stylesheetHash * 31 + ( _koblazeDropBlankPages ? 1 : 0 );
+    // Blaze: relative font sizes change the node styles. Leave the hash as it
+    // was without them, so that existing cached layouts stay valid.
+    if ( _koblazeRelativeFontSizes )
+        stylesheetHash = stylesheetHash * 31 + 1;
     // Blaze: paragraphs keep the side allowances they were laid out with.
     stylesheetHash = (stylesheetHash * 31 + _render_usable_left_overflow) * 31 + _render_usable_right_overflow;
     //calcStyleHash( getRootNode(), styleHash );
@@ -21546,6 +21607,7 @@ void ldomNode::setRenderData( lvdomElementFormatRec & newData)
     if ( !isElement() )
         return;
     getDocument()->_rectStorage.setRendRectData(_handle._dataIndex, &newData);
+    getDocument()->koblazeLayoutChanged(this);
 }
 
 /// sets node rendering structure pointer
@@ -21556,6 +21618,7 @@ void ldomNode::clearRenderData()
         return;
     lvdomElementFormatRec rec;
     getDocument()->_rectStorage.setRendRectData(_handle._dataIndex, &rec);
+    getDocument()->koblazeLayoutChanged(this);
 }
 /// reset node rendering structure pointer for sub-tree
 void ldomNode::clearRenderDataRecursive()
@@ -21565,6 +21628,7 @@ void ldomNode::clearRenderDataRecursive()
         return;
     lvdomElementFormatRec rec;
     getDocument()->_rectStorage.setRendRectData(_handle._dataIndex, &rec);
+    getDocument()->koblazeLayoutChanged(this);
     int cnt = getChildCount();
     for (int i=0; i<cnt; i++) {
         ldomNode * child = getChildNode( i );
@@ -22008,14 +22072,15 @@ ldomNode * ldomNode::elementFromPoint( lvPoint pt, int direction, bool strict_bo
     int count = getChildCount();
     strict_bounds_checking = RENDER_RECT_HAS_FLAG(fmt, CHILDREN_RENDERING_REORDERED);
     if ( direction >= PT_DIR_EXACT ) { // PT_DIR_EXACT or PT_DIR_SCAN_FORWARD*
-        for ( int i=0; i<count; i++ ) {
+        // Blaze: among the spine items, start at the first one that can hold the row.
+        for ( int i=getDocument()->koblazeFirstChildFrom(this, count, pt.y-fmt.getY()); i<count; i++ ) {
             ldomNode * p = getChildNode( i );
             ldomNode * e = p->elementFromPoint( lvPoint(pt.x-fmt.getX(), pt.y-fmt.getY()), direction, strict_bounds_checking );
             if ( e )
                 return e;
         }
     } else {
-        for ( int i=count-1; i>=0; i-- ) {
+        for ( int i=getDocument()->koblazeLastChildUpTo(this, count, pt.y-fmt.getY()); i>=0; i-- ) {
             ldomNode * p = getChildNode( i );
             ldomNode * e = p->elementFromPoint( lvPoint(pt.x-fmt.getX(), pt.y-fmt.getY()), direction, strict_bounds_checking );
             if ( e )
@@ -22065,11 +22130,13 @@ void ldomNode::setRendMethod( lvdom_element_render_method method )
 #endif
             NPELEM->_rendMethod = method;
 #if BUILD_LITE!=1
+            getDocument()->koblazeLayoutChanged(this);
         } else {
             ElementDataStorageItem * me = getDocument()->_elemStorage.getElem( _data._pelem_addr );
             if ( me->rendMethod != method ) {
                 me->rendMethod = (lUInt8)method;
                 modified();
+                getDocument()->koblazeLayoutChanged(this);
             }
         }
 #endif

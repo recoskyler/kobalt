@@ -1,6 +1,6 @@
 # Font checks
 
-Label `fonts`. Build `mac-tests`, then run `ctest --preset mac -L fonts` from `platforms/desktop/`. `ctest --preset mac -N -L fonts` lists its tests.
+Label `fonts`. Build `mac-tests`, then run `ctest --preset mac -L fonts` from the repository root. `ctest --preset mac -N -L fonts` lists its tests.
 
 These checks cover font sources, system and embedded fonts, the font pickers, Publisher Fonts as the default, optical size, KF variants and the font memory limits. `resource.resource-provider` and `engine.reader` check embedded publisher fonts. The reader opens two books with different fonts at the same path and byte length, then reopens the first book and compares the rendered pages. `component.ui`, in [Settings and controls](settings.md), checks font previews, their cache and fallback faces.
 
@@ -34,6 +34,6 @@ Normal and verbose diagnostics take a resource sample on the diagnostic worker, 
 
 `font-preview-bitmap` reports generation time, bitmap bytes, cache bytes and success. Font reads, eviction, picker opening, preview requests and default changes leave operation breadcrumbs. Crash reports copy the latest resource sample and a fixed ring of recent breadcrumbs without the diagnostic queue. Reports cannot capture `SIGKILL`, and a stale sample does not show memory use at the crash. Hardware validation must establish the memory margin on each device.
 
-Android's selected font folder supplies the existing sideload font source. `desktop.resourceFolders` checks its Library controls, and `platforms/android/check-user-folders.cmake` checks nested font-file copies and unchanged-file reuse. Android picker grants and actual font rendering from an SD card still need device validation.
+Android's selected font folder supplies the existing sideload font source. `desktop.resourceFolders` checks its Library controls, and `cmake/android/check-user-folders.cmake` checks nested font-file copies and unchanged-file reuse. Android picker grants and actual font rendering from an SD card still need device validation.
 
 `component.ui` replaces a same-path selected font between registrations, with both loaded bytes and a pending lazy read. A changed Android font mirror clears its private GUI registrations, faces, glyphs and shaped text on the GUI thread before the next reader is constructed. Unchanged mirrors keep their caches. The check also replaces a malformed font in a folder with no registered faces. Refreshing that folder lets the private renderer register the replacement. Refreshing an unrelated folder keeps the failed result. `desktop.kfFontVariants` adds a previously missing font and checks that the next book opening registers it for the interface. Reader refreshes reuse a failed registration without reopening the file.

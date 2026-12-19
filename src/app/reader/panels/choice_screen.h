@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/api/reader_panel_events.h"
 #include "ui/controls/buttons.h"
 #include "ui/controls/text.h"
 #include "ui/controls/rows.h"
@@ -36,7 +37,7 @@ enum class ChapterGroups { Current, All, Off };
 class ChapterContents : public ui::Panel
 {
 public:
-    explicit ChapterContents(QWidget *parent, QWidget *overlayHost = nullptr);
+    explicit ChapterContents(QWidget *parent, const ReaderPanelEvents &events = {});
     void showChapters(const QString &title, QVector<Choice> choices, const QString &current,
                       ChapterGroups groups = ChapterGroups::Current);
     bool useScreens = false;
@@ -55,6 +56,7 @@ public:
     std::function<QString(int)> pageLabel, printedLabel;
 
     void refreshPageLabels() { redraw(); }
+
     std::function<void(const QString &)> selected;
     std::function<void()> back, changed;
 
@@ -63,6 +65,8 @@ protected:
     void resizeEvent(QResizeEvent *) override;
 
 private:
+    ReaderPanelEvents panelEvents;
+    void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void openListMenu();
     void closeListMenu();
@@ -84,7 +88,6 @@ private:
     ui::ListHeader *listHeader;
     ui::CellButton *moreButton;
     QVector<ContentsList> availableLists;
-    QWidget *modalHost;
     ui::ModalOverlay *listMenu = nullptr;
     ContentsList listMode = ContentsList::Chapters;
     ui::CellButton *close;
@@ -102,12 +105,13 @@ public:
     std::function<QString(int)> pageLabel, printedLabel;
 
     void refreshPageLabels() { contents->refreshPageLabels(); }
+
     std::function<void(const QString &)> selected;
     std::function<void()> back, changed;
     std::function<void(const QString &, bool instructions)> defaultRequested;
     QJsonObject fontSamples() const;
     void setFontAppearance(const ui::SampleAppearance &appearance);
-    explicit ChoiceScreen(QWidget *parent);
+    explicit ChoiceScreen(QWidget *parent, const ReaderPanelEvents &events = {});
     ~ChoiceScreen() override;
     void showChoices(const QString &heading, QVector<Choice> choices, const QString &current = {},
                      Mode presentation = Mode::Chapters,
@@ -160,7 +164,6 @@ private:
     QVector<QPushButton *> buttons;
     QVector<kobalt::ui::SampleLabel *> labels;
     QVector<ui::ListRow *> sizeRows;
-    kobalt::ui::PageNavigation navigation;
     QString selectedValue;
     Mode mode = Mode::Chapters;
     int page = 0, pageSize = 1;

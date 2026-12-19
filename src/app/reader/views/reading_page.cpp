@@ -1,7 +1,9 @@
 #include "render/page_content.h"
+#include "platform/api/reader_root.h"
+#include "render/tap_zones.h"
 #include "render/highlight_paint.h"
 #include "ui/style/theme.h"
-#include "support/qt_font.h"
+#include "ui/style/qt_font.h"
 #include "ui/controls/text.h"
 #include "ui/controls/icons.h"
 #include "reading_page.h"
@@ -30,7 +32,6 @@
 #include <QTransform>
 #include <QTouchEvent>
 #include <QMouseEvent>
-#include <QTextBoundaryFinder>
 #include <QHideEvent>
 #include <utility>
 #include <algorithm>
@@ -312,14 +313,14 @@ void ReadingPage::cancelHold(bool cancelTurn)
     if (cancelTurn) {
         stopPageAnimation();
         cancelAnimation();
-        kobalt::platform::cancelRefreshAnimation(window());
+        kobalt::platform::cancelRefreshAnimation(platform::readerRoot(this));
         animationDirection = 0;
     }
     clearRevealedPress();
     holdTimer.stop();
     tracking = false;
     setPressedHandle(-1);
-    if (std::exchange(annotationDragging, false) && annotationDragFinished)
+    if (annotationGesture.finishDrag() && annotationDragFinished)
         annotationDragFinished(true);
     const bool active = brightnessGesture.active();
     brightnessGesture.cancel();
@@ -486,29 +487,8 @@ void ReadingPage::setAnnotationInputEnabled(bool enabled)
 
 QRect ReadingPage::annotationHandleRect(bool start) const
 {
-    const int index = start ? 0 : 1;
-    const auto &handle = annotationHandles[index];
-    if (!handle.visible)
-        return {};
-    // A held handle is drawn larger, so its repaint covers that size.
-    const int radius = index == pressedHandle ? int(metrics::selection::handlePressedRadius)
-                                              : int(metrics::selection::handleRadius);
-    return QRect(handle.center - QPoint(radius, radius) + QPoint(0, topHeight()),
-                 QSize(2 * radius + 1, 2 * radius + 1));
-}
-
-QRegion ReadingPage::annotationHandleRegion(int radius) const
-{
-    QRegion region;
-    for (const auto &handle : annotationHandles) {
-        if (handle.visible) {
-            const QPoint center = handle.center + QPoint(0, topHeight());
-            region += QRegion(
-                    QRect(center - QPoint(radius, radius), QSize(2 * radius + 1, 2 * radius + 1)),
-                    QRegion::Ellipse);
-        }
-    }
-    return region;
+    const QRect dot = annotationHandles.rect(start ? 0 : 1, pressedHandle);
+    return dot.isEmpty() ? QRect() : dot.translated(0, topHeight());
 }
 
 void ReadingPage::setPressedHandle(int handle)
@@ -524,43 +504,21 @@ void ReadingPage::setPressedHandle(int handle)
     pressedHandle = handle;
 }
 
-QRegion ReadingPage::annotationHandleDotRegion() const
+QRegion ReadingPage::annotationHandleTapRegion() const
 {
-    return annotationHandleRegion(metrics::selection::handleRadius);
+    return annotationHandles.region(metrics::selection::handleRadius, topHeight());
 }
 
 QRegion ReadingPage::annotationHandleHitRegion() const
 {
-    return annotationHandleRegion(metrics::selection::handleHitRadius);
+    return annotationHandles.region(metrics::selection::handleHitRadius, topHeight());
 }
 
-void ReadingPage::setAnnotationHandles(const AnnotationGeometry &geometry)
+void ReadingPage::setAnnotationHandles(const AnnotationGeometry &geometry, Qt::ArrowType endArrow)
 {
-    QRegion dirty;
-    for (int i = 0; i < 2; ++i) {
-        const auto &edge = i == 0 ? geometry.start : geometry.end;
-        auto &handle = annotationHandles[i];
-        AnnotationHandle next;
-        next.visible = annotationInputEnabled && edge.visible && !geometry.rectangles.isEmpty();
-        if (next.visible) {
-            const QPoint span = edge.last - edge.first;
-            const QPoint axis(span.x() == 0 ? 0 : (span.x() > 0 ? 1 : -1),
-                              span.y() == 0 ? 0 : (span.y() > 0 ? 1 : -1));
-            const int radius = metrics::selection::handleRadius;
-            next.center = (i == 0 ? edge.first - axis * radius : edge.last + axis * radius);
-            next.center.setX(qBound(radius, next.center.x(), qMax(radius, width() - radius - 1)));
-            next.center.setY(
-                    qBound(radius, next.center.y(),
-                           qMax(radius, height() - topHeight() - bottomHeight() - radius - 1)));
-            next.target = (edge.first + edge.last) / 2 - edge.outward * ui::px(4);
-        }
-        if (handle.visible == next.visible && handle.center == next.center
-            && handle.target == next.target)
-            continue;
-        dirty += annotationHandleRect(i == 0).translated(0, -topHeight());
-        handle = next;
-        dirty += annotationHandleRect(i == 0).translated(0, -topHeight());
-    }
+    const QSize body(width(), height() - topHeight() - bottomHeight());
+    const QRegion dirty = annotationHandles.layout(geometry, endArrow, body, annotationInputEnabled,
+                                                   pressedHandle);
     damageAnnotations(dirty);
 }
 
@@ -629,14 +587,11 @@ void ReadingPage::setSavedHighlights(const QVector<HighlightGeometry> &groups)
         }
     }
     const QPoint offset = mapTo(window(), QPoint(0, topHeight()));
-    window()->setProperty("reader_annotation_regions",
-                          QVariant::fromValue(annotationColorRegion.translated(offset)));
-    window()->setProperty(
-            "reader_annotation_repairs",
-            QVariant::fromValue(window()->property("reader_annotation_repairs").value<QRegion>()
-                                | (previousColor | annotationColorRegion).translated(offset)));
+    auto *root = platform::readerRoot(this);
+    platform::setAnnotationRegions(root, annotationColorRegion.translated(offset),
+                                   (previousColor | annotationColorRegion).translated(offset));
     kobalt::platform::setPageRefreshColour(
-            window(), !annotationColorRegion.isEmpty() || pageHasColour(image));
+            root, !annotationColorRegion.isEmpty() || pageHasColour(image));
     damageAnnotations(dirty);
 }
 
@@ -648,7 +603,7 @@ void ReadingPage::damageAnnotations(const QRegion &dirty)
         stopPageAnimation();
         animationFrame = {};
         const auto pageDamage = dirty.translated(0, topHeight());
-        if (previewDirectDamage && window()->property("reader_annotation_drag").toBool())
+        if (previewDirectDamage && platform::annotationDragging(platform::readerRoot(this)))
             previewDirectDamage(pageDamage.translated(mapTo(window(), QPoint())));
         // MTK refreshes each damage rectangle separately, even after one Qt paint.
         update(pageDamage.boundingRect());
@@ -657,7 +612,7 @@ void ReadingPage::damageAnnotations(const QRegion &dirty)
 
 void ReadingPage::installAnnotationFrame(const QVector<QRect> &draft,
                                          const QVector<HighlightGeometry> &saved, bool vertical,
-                                         const AnnotationGeometry *geometry)
+                                         const AnnotationGeometry *geometry, Qt::ArrowType endArrow)
 {
     QVector<QRect> rectangles;
     for (const auto &group : saved) {
@@ -666,7 +621,7 @@ void ReadingPage::installAnnotationFrame(const QVector<QRect> &draft,
     installingAnnotationFrame = true;
     annotate(draft, rectangles, {}, vertical);
     setSavedHighlights(saved);
-    setAnnotationHandles(geometry ? *geometry : AnnotationGeometry{});
+    setAnnotationHandles(geometry ? *geometry : AnnotationGeometry{}, endArrow);
     installingAnnotationFrame = false;
 }
 
@@ -683,7 +638,7 @@ void ReadingPage::mark(const QVector<QRect> &rectangles)
 }
 
 ReadingPage::ReadingPage(QWidget *parent, std::function<void()> cancelAnimation)
-    : QWidget(parent), cancelAnimation(std::move(cancelAnimation))
+    : ReaderRefreshPage(parent), cancelAnimation(std::move(cancelAnimation))
 {
     Q_ASSERT(this->cancelAnimation);
     pageTurnAnimation.setObjectName("pageTurn");
@@ -740,7 +695,7 @@ void ReadingPage::triggerHold()
         QPointer<ReadingPage> guard(this);
         const bool dragging = annotationDragStarted(origin.toPoint() - QPoint(0, topHeight()), -1);
         if (guard)
-            annotationDragging = dragging;
+            annotationGesture.setDragging(dragging);
         return;
     }
     if (held)
@@ -753,6 +708,13 @@ void ReadingPage::setPanelBelowHeader(bool visible)
         return;
     panelBelowHeader = visible;
     refreshContent();
+}
+
+QRegion ReadingPage::takeStrongPageTurnDamage()
+{
+    const auto changed = pendingStrongPageTurnDamage();
+    consumeStrongPageTurnDamage(changed);
+    return changed.translated(mapTo(platform::readerRoot(this), QPoint()));
 }
 
 bool ReadingPage::takePreviewSweepFrame()
@@ -781,26 +743,6 @@ void ReadingPage::stopPageAnimation()
     animationStep = -1;
 }
 
-void ReadingPage::setReflowText(const QString &text)
-{
-    wordLengths.clear();
-    QTextBoundaryFinder words(QTextBoundaryFinder::Word, text);
-    int start = -1;
-    do {
-        const auto reasons = words.boundaryReasons();
-        if ((reasons & QTextBoundaryFinder::EndOfItem) && start >= 0) {
-            const auto word = text.mid(start, words.position() - start);
-            wordLengths.append(qMax(1, int(word.toUcs4().size())));
-            start = -1;
-        }
-        if (reasons & QTextBoundaryFinder::StartOfItem)
-            start = words.position();
-    } while (words.toNextBoundary() >= 0 && wordLengths.size() < 64);
-    // The sample arrives while the placeholder is shown.
-    if (changingViewport)
-        update();
-}
-
 void ReadingPage::setViewportTransition(bool active)
 {
     if (changingViewport == active)
@@ -808,8 +750,8 @@ void ReadingPage::setViewportTransition(bool active)
     changingViewport = active;
     if (active) {
         cancelHold();
-        multipleTouch = annotationTouch = rightPressed = rightMoved = false;
-        touchOrigins.clear();
+        annotationToggle.cancelTouch();
+        annotationToggle.cancelRight();
     }
     update();
 }
@@ -848,7 +790,7 @@ bool ReadingPage::needsImageCleanup(bool colorDisplay)
 
 QRegion ReadingPage::renderStrips(bool geometryChanged, qint64 paletteKey)
 {
-    const int weight = kobalt::ui::interfaceWeight() + kobalt::ui::headerFooterAddedWeight();
+    const int weight = kobalt::ui::interfaceBaseWeight() + kobalt::ui::headerFooterAddedWeight();
     // Each strip draws the bar on its own edge, so only that strip follows
     // the progress.
     const HeaderState nextHeader{ stripSlots(false),
@@ -1089,7 +1031,7 @@ int ReadingPage::ReflowLayout::lineHeight() const
 }
 
 void ReadingPage::ReflowLayout::paintText(QPainter &painter, const QRect &text,
-                                          const QVector<int> &words, const QColor &ink) const
+                                          const QColor &ink) const
 {
     const int count = qBound(1, columns, 2);
     const int gap = qMax(0, columnSpacing);
@@ -1097,30 +1039,15 @@ void ReadingPage::ReflowLayout::paintText(QPainter &painter, const QRect &text,
     const int pixels = qMax(1, fontPixels);
     const int line = lineHeight();
     const int barHeight = qMax(1, pixels / 2);
-    if (columnWidth > 0) {
-        int word = 0;
-        const int space = qMax(1, qRound(pixels * .33));
-        for (int column = 0; column < count; ++column) {
-            const int left = text.left() + column * (columnWidth + gap);
-            int row = 0;
-            for (int y = text.top(); y + line <= text.bottom() + 1; y += line, ++row) {
-                const int barTop = y + (line - barHeight) / 2;
-                if (words.isEmpty()) {
-                    const int indent = row % 6 == 0 ? qMin(pixels, columnWidth / 4) : 0;
-                    const int length = row % 6 == 5 ? columnWidth * 3 / 4 : columnWidth - indent;
-                    painter.fillRect(QRect(left + indent, barTop, length, barHeight), ink);
-                    continue;
-                }
-                int x = 0;
-                while (x < columnWidth) {
-                    const int length = qBound(1, qRound(words[word] * pixels * .45), columnWidth);
-                    if (x && x + length > columnWidth)
-                        break;
-                    painter.fillRect(QRect(left + x, barTop, length, barHeight), ink);
-                    x += length + space;
-                    word = (word + 1) % words.size();
-                }
-            }
+    if (columnWidth <= 0)
+        return;
+    for (int column = 0; column < count; ++column) {
+        const int left = text.left() + column * (columnWidth + gap);
+        int row = 0;
+        for (int y = text.top(); y + line <= text.bottom() + 1; y += line, ++row) {
+            const int indent = row % 6 == 0 ? qMin(pixels, columnWidth / 4) : 0;
+            const int length = row % 6 == 5 ? columnWidth * 3 / 4 : columnWidth - indent;
+            painter.fillRect(left + indent, y + (line - barHeight) / 2, length, barHeight, ink);
         }
     }
 }
@@ -1132,7 +1059,7 @@ void ReadingPage::paintBody(QPainter &painter) const
         const auto text = body.marginsRemoved(reflowLayout.margins);
         painter.save();
         painter.setClipRect(body);
-        reflowLayout.paintText(painter, text, wordLengths, ui::dividerColor(this));
+        reflowLayout.paintText(painter, text, ui::dividerColor(this));
         painter.restore();
         // Marks and hit targets belong to the old page coordinates.
         return;
@@ -1163,14 +1090,31 @@ void ReadingPage::paintBody(QPainter &painter) const
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(draftOutline);
     painter.drawPath(candidateOutline);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(palette().color(QPalette::WindowText));
+    const QColor selectionInk = palette().color(QPalette::WindowText);
+    const QPen barPen(selectionInk, ui::px(5), Qt::SolidLine, Qt::RoundCap);
+    painter.setBrush(selectionInk);
     for (int i = 0; i < 2; ++i) {
         const auto &handle = annotationHandles[i];
-        const int radius = i == pressedHandle ? int(metrics::selection::handlePressedRadius)
-                                              : int(metrics::selection::handleRadius);
-        if (handle.visible)
-            painter.drawEllipse(handle.center, radius, radius);
+        if (!handle.visible)
+            continue;
+        painter.setPen(barPen);
+        painter.drawLine(handle.bar);
+        painter.setPen(Qt::NoPen);
+        const int radius = annotationHandles.radius(i, pressedHandle);
+        painter.drawEllipse(handle.center, radius, radius);
+        if (handle.arrow == Qt::NoArrow)
+            continue;
+        const int direction = handle.arrow == Qt::LeftArrow ? -1 : 1;
+        const int half = ui::px(10);
+        const QPoint tip = handle.center + QPoint(direction * half, 0);
+        QPainterPath arrow;
+        arrow.moveTo(handle.center - QPoint(direction * half, 0));
+        arrow.lineTo(tip);
+        arrow.moveTo(tip + QPoint(-direction * ui::px(8), -ui::px(8)));
+        arrow.lineTo(tip);
+        arrow.lineTo(tip + QPoint(-direction * ui::px(8), ui::px(8)));
+        painter.strokePath(
+                arrow, QPen(pagePaper(), ui::px(3), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     }
     painter.restore();
     if (!revealedCircles.isEmpty()) {
@@ -1281,70 +1225,6 @@ void ReadingPage::paintContents(QPainter &painter, bool sleeping) const
                                             palette().color(QPalette::WindowText));
 }
 
-bool ReadingPage::annotationCenter(QPointF point) const
-{
-    const QRect body(0, topHeight(), width(), height() - topHeight() - bottomHeight());
-    return QRectF(body.left() + body.width() / 3., body.top() + body.height() / 3.,
-                  body.width() / 3., body.height() / 3.)
-            .contains(point);
-}
-
-bool ReadingPage::annotationTouchEvent(QTouchEvent *event)
-{
-    const auto contacts = ui::touchContacts(event);
-    if (event->type() == QEvent::TouchBegin) {
-        touchClock.start();
-        touchOrigins.clear();
-        multipleTouch = false;
-        annotationTouch = true;
-    }
-    int active = 0;
-    for (const auto &contact : contacts) {
-        if (!touchOrigins.contains(contact.id)) {
-            if (touchClock.elapsed() > 150 || !annotationCenter(contact.position)) {
-                annotationTouch = false;
-            }
-            if (touchOrigins.size() < 3) {
-                touchOrigins.insert(contact.id, contact.position);
-            }
-        }
-        if ((contact.position - touchOrigins.value(contact.id)).manhattanLength()
-            > metrics::lookup::moveTolerance) {
-            annotationTouch = false;
-        }
-        if (!contact.released) {
-            ++active;
-        }
-    }
-    if (touchOrigins.size() > 1 && !multipleTouch) {
-        multipleTouch = true;
-        if (active != 2) {
-            annotationTouch = false;
-        }
-        cancelHold();
-    }
-    if (touchOrigins.size() > 2 || touchClock.elapsed() > 350) {
-        annotationTouch = false;
-    }
-    // A first contact alone is still eligible when the second arrives shortly after it.
-    if (!multipleTouch && touchOrigins.size() == 1 && event->type() == QEvent::TouchBegin) {
-        annotationTouch = annotationCenter(contacts.first().position);
-    }
-    if (!multipleTouch) {
-        return false;
-    }
-    if (event->type() == QEvent::TouchEnd || active == 0) {
-        const bool request = annotationTouch;
-        multipleTouch = annotationTouch = false;
-        touchOrigins.clear();
-        if (request && revealedLinks.isEmpty() && annotationRequested) {
-            annotationRequested();
-        }
-    }
-    event->accept();
-    return true;
-}
-
 bool ReadingPage::event(QEvent *event)
 {
     if (changingViewport) {
@@ -1365,7 +1245,14 @@ bool ReadingPage::event(QEvent *event)
     }
     if (event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate
         || event->type() == QEvent::TouchEnd) {
-        if (annotationTouchEvent(static_cast<QTouchEvent *>(event))) {
+        const QRect body(0, topHeight(), width(), height() - topHeight() - bottomHeight());
+        const auto result = annotationToggle.touch(static_cast<QTouchEvent *>(event), body,
+                                                   [this] { cancelHold(); });
+        if (result != AnnotationToggleGesture::Result::Pass) {
+            if (result == AnnotationToggleGesture::Result::Toggle && revealedLinks.isEmpty()
+                && annotationRequested)
+                annotationRequested();
+            event->accept();
             return true;
         }
         const auto points = kobalt::ui::touchPositions(static_cast<QTouchEvent *>(event));
@@ -1395,8 +1282,7 @@ bool ReadingPage::event(QEvent *event)
         return true;
     }
     if (event->type() == QEvent::TouchCancel) {
-        multipleTouch = annotationTouch = false;
-        touchOrigins.clear();
+        annotationToggle.cancelTouch();
         cancelHold();
         event->accept();
         return true;
@@ -1410,35 +1296,18 @@ void ReadingPage::beginPointer(QPointF point, const QInputEvent *event)
     tracking = true;
     pressTime = quint32(event->timestamp());
     moved = consumed = false;
+    annotationGesture.press();
     holdTarget = HoldTarget::Current;
     origin = latest = point;
     if (!revealedLinks.isEmpty()) {
         pressRevealedLink(point.toPoint() - QPoint(0, topHeight()));
         return;
     }
-    annotationDragOffset = {};
-    annotationPointerBoundary = -1;
-    if (annotationInputEnabled) {
-        int nearest = -1;
-        qreal distance = qreal(metrics::selection::handleHitRadius)
-                * int(metrics::selection::handleHitRadius);
-        const QPoint body = point.toPoint() - QPoint(0, topHeight());
-        for (int i = 0; i < 2; ++i) {
-            const auto &handle = annotationHandles[i];
-            const QPoint delta = body - handle.center;
-            const qreal squared = QPoint::dotProduct(delta, delta);
-            if (handle.visible && squared <= distance) {
-                nearest = i;
-                distance = squared;
-            }
-        }
-        if (nearest >= 0 && annotationDragStarted) {
-            const auto &handle = annotationHandles[nearest];
-            annotationDragOffset = body - handle.target;
-            // Resolve a press as a drag only after movement. The larger hit
-            // area overlaps nearby words, which must still accept taps.
-            annotationPointerBoundary = nearest;
-            setPressedHandle(nearest);
+    if (annotationInputEnabled && annotationDragStarted) {
+        const auto hit = annotationHandles.hit(point.toPoint() - QPoint(0, topHeight()));
+        if (hit.boundary >= 0) {
+            annotationGesture.press(hit);
+            setPressedHandle(hit.boundary);
             return;
         }
     }
@@ -1451,12 +1320,11 @@ void ReadingPage::mousePressEvent(QMouseEvent *event)
     if (rightClickAnnotations && ui::isPointerMouse(event) && event->button() == Qt::RightButton) {
         cancelHold();
         origin = ui::mousePosition(event);
-        rightPressed = event->buttons() == Qt::RightButton;
-        rightMoved = false;
+        annotationToggle.pressRight(event->buttons());
         event->accept();
         return;
     }
-    rightPressed = false;
+    annotationToggle.cancelRight();
     if (!kobalt::ui::isPointerMouse(event) || event->button() != Qt::LeftButton)
         return;
     beginPointer(kobalt::ui::mousePosition(event), event);
@@ -1464,10 +1332,8 @@ void ReadingPage::mousePressEvent(QMouseEvent *event)
 
 void ReadingPage::mouseMoveEvent(QMouseEvent *event)
 {
-    if (rightClickAnnotations && rightPressed && ui::isPointerMouse(event)) {
-        rightMoved |= event->buttons() != Qt::RightButton
-                || (ui::mousePosition(event) - origin).manhattanLength()
-                        > metrics::lookup::moveTolerance;
+    if (rightClickAnnotations && annotationToggle.trackingRight() && ui::isPointerMouse(event)) {
+        annotationToggle.moveRight(event->buttons(), ui::mousePosition(event) - origin);
         event->accept();
         return;
     }
@@ -1480,17 +1346,15 @@ void ReadingPage::mouseMoveEvent(QMouseEvent *event)
 void ReadingPage::mouseReleaseEvent(QMouseEvent *event)
 {
     if (rightClickAnnotations && ui::isPointerMouse(event) && event->button() == Qt::RightButton) {
-        const bool request = rightPressed && !rightMoved && event->buttons() == Qt::NoButton
-                && (ui::mousePosition(event) - origin).manhattanLength()
-                        <= metrics::lookup::moveTolerance;
-        rightPressed = false;
+        const bool request =
+                annotationToggle.releaseRight(event->buttons(), ui::mousePosition(event) - origin);
         if (request && revealedLinks.isEmpty() && annotationRequested) {
             annotationRequested();
         }
         event->accept();
         return;
     }
-    rightPressed = false;
+    annotationToggle.cancelRight();
     if (!kobalt::ui::isPointerMouse(event) || event->button() != Qt::LeftButton)
         return;
     latest = kobalt::ui::mousePosition(event);
@@ -1506,8 +1370,8 @@ void ReadingPage::mouseReleaseEvent(QMouseEvent *event)
 void ReadingPage::hideEvent(QHideEvent *event)
 {
     setViewportTransition(false);
-    multipleTouch = annotationTouch = rightPressed = false;
-    touchOrigins.clear();
+    annotationToggle.cancelTouch();
+    annotationToggle.cancelRight();
     cancelHold();
     QWidget::hideEvent(event);
 }
@@ -1656,19 +1520,24 @@ void ReadingPage::updatePointer()
     }
     if (moved)
         holdTimer.stop();
-    if (annotationInputEnabled && annotationPointerBoundary >= 0 && !annotationDragging && !consumed
-        && moved && annotationDragStarted) {
-        annotationDragging = annotationDragStarted(origin.toPoint() - QPoint(0, topHeight())
-                                                           - annotationDragOffset,
-                                                   annotationPointerBoundary);
-        if (annotationDragging) {
+    if (annotationInputEnabled && annotationGesture.canStartDrag(moved, consumed)
+        && annotationDragStarted) {
+        QPointer<ReadingPage> guard(this);
+        const bool dragging = annotationDragStarted(
+                annotationGesture.target(origin.toPoint() - QPoint(0, topHeight())),
+                annotationGesture.boundary());
+        if (!guard)
+            return;
+        annotationGesture.setDragging(dragging);
+        if (dragging) {
             consumed = true;
             brightnessGesture.cancel();
         }
     }
-    if (annotationDragging) {
+    if (annotationGesture.active()) {
         if (annotationDragMoved)
-            annotationDragMoved(latest.toPoint() - QPoint(0, topHeight()) - annotationDragOffset);
+            annotationDragMoved(
+                    annotationGesture.target(latest.toPoint() - QPoint(0, topHeight())));
         return;
     }
     const bool active = brightnessGesture.active();
@@ -1712,7 +1581,7 @@ void ReadingPage::finishGesture()
             tapped(origin.toPoint());
         return;
     }
-    if (std::exchange(annotationDragging, false)) {
+    if (annotationGesture.finishDrag()) {
         brightnessGesture.cancel();
         if (annotationDragFinished)
             annotationDragFinished(false);
@@ -1724,11 +1593,19 @@ void ReadingPage::finishGesture()
         lightFinished(true);
     if (consumed)
         return;
+    if (annotationGesture.endTapped(moved) && annotationEndHandleTapped
+        && annotationEndHandleTapped())
+        return;
     const auto delta = latest - origin;
     if (qAbs(delta.x()) >= qMax(100, width() / 10) && qAbs(delta.x()) > qAbs(delta.y()) * 1.5) {
         if (swiped)
             swiped(delta.x() < 0 ? 1 : -1);
-    } else if (!moved && tapped)
+    } else if (qAbs(delta.y()) >= qMax(48, height() / 12) && qAbs(delta.y()) > qAbs(delta.x()) * 1.5
+               && tapZones::inMenuSwipeZone(origin.x() / qMax(1, width()))) {
+        if (swipedForMenu)
+            swipedForMenu(delta.y() < 0);
+    } else if (!moved && tapped) {
         tapped(origin.toPoint());
+    }
 }
 } // namespace kobalt

@@ -28,17 +28,11 @@
 
 namespace kobalt {
 namespace {
+using storage::profileBytes;
+
 QString bounded(QString text)
 {
-    text.truncate(4096);
-    if (!text.isEmpty() && text.at(text.size() - 1).isHighSurrogate())
-        text.chop(1);
-    return text;
-}
-
-QByteArray utf8(const QString &text)
-{
-    return text.isEmpty() ? QByteArray("") : text.toUtf8();
+    return storage::boundedText(std::move(text), 4096);
 }
 } // namespace
 
@@ -97,10 +91,12 @@ void ReadingHistory::update(qint64 activeMilliseconds, const QString &position)
         return;
     countDays(activeMilliseconds);
     auto &interval = pending.last();
-    interval.milliseconds =
-            qMax(interval.milliseconds,
-                 activeMilliseconds >= baseline ? activeMilliseconds - baseline : 0);
-    interval.observed = qMax(interval.observed, utc());
+    const auto duration = activeMilliseconds >= baseline ? activeMilliseconds - baseline : 0;
+    // A checkpoint in the reading menu can update the position without adding reading time.
+    if (duration > interval.milliseconds) {
+        interval.milliseconds = duration;
+        interval.observed = qMax(interval.observed, utc());
+    }
     interval.endPosition = bounded(position);
     dirty = true;
     ++generation;
@@ -235,13 +231,13 @@ ReadingHistory::Snapshot ReadingHistory::snapshot()
                 for (const auto &text :
                      { interval.id, book, identity, QString::fromLatin1(fingerprint), sourceKey,
                        title, author })
-                    insert.addBindValue(utf8(text));
+                    insert.addBindValue(profileBytes(text));
                 insert.addBindValue(interval.started);
                 insert.addBindValue(interval.observed);
                 insert.addBindValue(interval.milliseconds);
-                insert.addBindValue(utf8(interval.startPosition));
-                insert.addBindValue(utf8(interval.endPosition));
-                insert.addBindValue(utf8(interval.status));
+                insert.addBindValue(profileBytes(interval.startPosition));
+                insert.addBindValue(profileBytes(interval.endPosition));
+                insert.addBindValue(profileBytes(interval.status));
                 if (!insert.exec())
                     return false;
                 QSqlQuery update(db);
@@ -251,14 +247,14 @@ ReadingHistory::Snapshot ReadingHistory::snapshot()
                         "AND (status='active' OR status=CAST(? AS TEXT))");
                 update.addBindValue(interval.observed);
                 update.addBindValue(interval.milliseconds);
-                update.addBindValue(utf8(interval.endPosition));
-                update.addBindValue(utf8(interval.status));
-                update.addBindValue(utf8(interval.id));
-                update.addBindValue(utf8(book));
+                update.addBindValue(profileBytes(interval.endPosition));
+                update.addBindValue(profileBytes(interval.status));
+                update.addBindValue(profileBytes(interval.id));
+                update.addBindValue(profileBytes(book));
                 update.addBindValue(interval.started);
                 update.addBindValue(interval.milliseconds);
                 update.addBindValue(interval.observed);
-                update.addBindValue(utf8(interval.status));
+                update.addBindValue(profileBytes(interval.status));
                 if (!update.exec() || update.numRowsAffected() != 1)
                     return false;
                 for (auto day = interval.hours.cbegin(); day != interval.hours.cend(); ++day) {
@@ -399,7 +395,12 @@ bool ReadingHistory::recover(const QString &directory)
 {
     return storage::profileTransaction(directory, [](QSqlDatabase &db) {
         QSqlQuery query(db);
-        return query.exec("UPDATE reading_sessions SET status='interrupted' WHERE status='active'");
+        // Install the index when this owner first needs it. Older version-4
+        // profiles gain it here too. Completed sessions never enter the index.
+        return query.exec("CREATE INDEX IF NOT EXISTS reading_sessions_active "
+                          "ON reading_sessions(status) WHERE status='active'")
+                && query.exec(
+                        "UPDATE reading_sessions SET status='interrupted' WHERE status='active'");
     });
 }
 

@@ -1,7 +1,11 @@
-#include "platforms/kobo/nickel-qt5/refresh.h"
-#include "platforms/kobo/display/page_animation.h"
+#include "hosts/kobo/nickel-qt5/refresh.h"
+#include "platform/api/keyboard_state.h"
+#include "ui/style/widget_theme.h"
+#include "hosts/kobo/display/page_animation.h"
+#include "hosts/kobo/display/refresh_overrides.h"
 #include "platform/api/display_refresh.h"
 #include "platform/api/reader_refresh.h"
+#include "ui/controls/widget_traits.h"
 #include "support/diagnostics.h"
 #include "check.h"
 #include <QApplication>
@@ -109,16 +113,54 @@ int main(int argc, char **argv)
     using namespace kobalt;
     using namespace kobalt::platform;
     nextAnimationIoctl = ioctl;
+    // Only the first full automatic i.MX update at the new size is the blank frame.
+    {
+        Update blank{ 0, 0, 400, 300, 257, 1, 42 };
+        auto submit = [](Update update, unsigned long request = PageAnimation::sendImx) {
+            require(kobalt_animation_ioctl(1, request, update.data()) == 0,
+                    "Rotation update failed");
+        };
+        submit(blank);
+        pendingRotationSize = QSize(400, 300);
+        submit(blank, PageAnimation::send);
+        submit({ 0, 0, 300, 400, 257, 1 });
+        pendingRotationSize = QSize(400, 300);
+        submit({ 0, 0, 400, 300, 257, 0 });
+        pendingRotationSize = QSize(400, 300);
+        submit({ 0, 0, 400, 300, 2, 1 });
+        require(updates.size() == 5, "Rotation suppressed an unrelated update");
+        pendingRotationSize = QSize(400, 300);
+        submit(blank);
+        require(updates.size() == 5, "Rotation displayed the blank framebuffer");
+        submit(blank);
+        require(updates.size() == 6, "Rotation suppressed a later frame");
+        updates.clear();
+    }
     nativeFlush = flush<FlushFlags>;
     nativeFlush32 = flush<FlushFlags32>;
-    QDialog reader;
+
+    struct ReaderDialog final : QDialog, RefreshDriverOverride, ImxCapabilities
+    {
+    } reader;
+
     reader.setModal(true);
     reader.resize(300, 400);
-    reader.setProperty("reader_refresh_backend", "mxc_epdc_fb");
-    reader.setProperty("reader_regal_supported", true);
-    reader.setProperty("reader_eclipse_supported", true);
+    reader.driver = "mxc_epdc_fb";
     reader.show();
     app.processEvents();
+    {
+        setReaderRefreshWindow(&reader);
+        QWidget probe(&reader);
+        for (bool supported : { false, true }) {
+            reader.regal = reader.eclipse = supported;
+            for (bool dark : { false, true }) {
+                kobalt::ui::WidgetTheme::setDark(&reader, dark);
+                requestRefresh(&probe, RefreshIntent::ReadingText);
+                require(probe.testAttribute(Qt::WA_KoboEpdWfModeAutomatic) == !supported,
+                        "Qt5 ignored an explicit i.MX waveform override");
+            }
+        }
+    }
     QBackingStore store(reader.windowHandle());
     store.resize(reader.size());
     store.beginPaint(reader.rect());
@@ -130,7 +172,7 @@ int main(int argc, char **argv)
     for (bool legacy : { true, false })
         for (bool dark : { false, true }) {
             setReaderRefreshWindow(&reader);
-            reader.setProperty("reader_dark", dark);
+            kobalt::ui::WidgetTheme::setDark(&reader, dark);
             const quint32 policy = (dark ? 1U << 13 : 1U << 10) | (1U << 2);
             auto submit = [&] {
                 if (legacy)
@@ -140,11 +182,13 @@ int main(int argc, char **argv)
                     flushReader(&store, damage, reader.windowHandle(), {}, { { damage, policy } });
             };
             // Entering dark mode clears the screen before ordinary turns.
+            pendingRotationSize = reader.size();
             submit();
+            require(pendingRotationSize.isEmpty(), "Qt flush left a rotation clear pending");
             for (int direction : { -1, 1 }) {
                 updates.clear();
                 flushes = 0;
-                reader.setProperty("reader_animation_direction", direction);
+                setRefreshAnimation(&reader, direction);
                 submit();
                 require(flushes == 1 && updates.size() == (dark ? 1u : 10u),
                         "Qt5 i.MX must sweep only in light mode");
@@ -163,12 +207,12 @@ int main(int argc, char **argv)
                 updates.clear();
                 flushes = 0;
                 available = excluded != 0;
-                reader.setProperty("reader_animation_direction", excluded == 1 ? 0 : 1);
+                setRefreshAnimation(&reader, excluded == 1 ? 0 : 1);
                 if (excluded == 2)
                     requestScreenCleanup(&reader);
-                reader.setProperty(
-                        "reader_mono_repairs",
-                        QVariant::fromValue(excluded == 3 ? QRegion(damage) : QRegion()));
+                auto content = pageRefreshContent(&reader);
+                content.monoRepairs = excluded == 3 ? QRegion(damage) : QRegion();
+                setPageRefreshContent(&reader, content);
                 submit();
                 require(flushes == 1 && updates.size() == 1,
                         "Excluded Qt5 update submitted animation bands");
@@ -176,17 +220,26 @@ int main(int argc, char **argv)
                     require(updates[0][5] == 1, "Full flash lost its full update mode");
             }
             available = true;
-            reader.setProperty("reader_mono_repairs", QVariant::fromValue(QRegion()));
+            auto content = pageRefreshContent(&reader);
+            content.monoRepairs = {};
+            setPageRefreshContent(&reader, content);
         }
-    QWidget navigation(&reader);
-    navigation.setProperty("reader_navigation_bar", true);
+
+    struct Navigation final : QWidget, ui::WidgetTraits
+    {
+        explicit Navigation(QWidget *parent) : QWidget(parent), WidgetTraits(this)
+        {
+            setNavigationBar(true);
+        }
+    } navigation(&reader);
+
     navigation.setGeometry(0, 340, 300, 60);
     navigation.show();
-    reader.setProperty("reader_refresh_backend", "hwtcon");
+    reader.driver = "hwtcon";
     const QRect panelAndBar(0, 200, 300, 200);
     for (bool legacy : { true, false }) {
         setReaderRefreshWindow(&reader);
-        reader.setProperty("reader_dark", false);
+        kobalt::ui::WidgetTheme::setDark(&reader, false);
         const quint64 policy = (legacy ? quint64(1) << 10 : quint64(1) << 38) | (1U << 3);
         auto submit = [&] {
             if (legacy)
@@ -210,9 +263,25 @@ int main(int argc, char **argv)
             require(rect == panelAndBar, "MTK's one update lost painted pixels");
             require(update[5] == 0U, "MTK drove unchanged tab pixels in full mode");
         }
+        // Opening the bars over a picture leaves the picture alone.
+        setPageRefreshContent(&reader, { damage, damage, true });
+        setControlsOpening(&reader, true);
+        setPlainControls(&reader, true);
+        updates.clear();
+        flushes = 0;
+        expectImmediate = 0;
+        submit();
+        require(flushes == 1 && updates.size() == 1 && updates[0][5] == 0
+                        && updates[0][2] == unsigned(reader.width())
+                        && updates[0][3] == unsigned(reader.height()),
+                "Opening the bars over an illustration must use one partial screen update");
+        require(!controlsRefresh(&reader).opening, "The opening hint survived the first flush");
+        setPlainControls(&reader, false);
+        setPageRefreshContent(&reader, {});
+        expectImmediate = 1;
         for (bool plain : { true, false }) {
-            reader.setProperty("reader_navigation_dismissal", true);
-            reader.setProperty("reader_navigation_dismissal_plain", plain);
+            setNavigationDismissal(&reader, true);
+            setNavigationDismissalPlain(&reader, plain);
             updates.clear();
             flushes = 0;
             submit();
@@ -220,7 +289,7 @@ int main(int argc, char **argv)
                     "Panel dismissal and tab deselection were submitted separately");
             require(updates[0][5] == (plain ? 0U : 1U),
                     "Dismissal did not preserve text-only versus image cleanup mode");
-            require(!reader.property("reader_navigation_dismissal").toBool(),
+            require(!controlsRefresh(&reader).navigationDismissal,
                     "Navigation dismissal was not consumed");
             updates.clear();
             flushes = 0;
@@ -243,9 +312,32 @@ int main(int argc, char **argv)
         submit();
         require(updates.size() == 1 && updates[0][5] == 1,
                 "Hidden navigation changed the refresh policy");
+        for (const bool plain : { true, false }) {
+            setPlainControls(&reader, plain);
+            setControlsOpening(&reader, true);
+            updates.clear();
+            submit();
+            require(updates.size() == 1 && updates[0][5] == (plain ? 0U : 1U),
+                    "Opening controls did not preserve the page refresh mode");
+            const auto &update = updates[0];
+            const QRect bounds{ int(update[1]), int(update[0]), int(update[2]), int(update[3]) };
+            require(bounds == reader.rect() && !controlsRefresh(&reader).opening,
+                    "Opening controls did not consume one whole-screen update");
+        }
+        setPartialControls(&reader, reader.rect());
+        updates.clear();
+        submit();
+        require(updates.size() == 1 && updates[0][5] == 0,
+                "An edit inside the panel lost its partial refresh");
+        setPartialControls(&reader, panelAndBar);
+        updates.clear();
+        submit();
+        require(updates.size() == 1 && updates[0][5] == 1,
+                "Showing an entire panel inherited partial mode from a smaller edit");
+        setPartialControls(&reader, {});
         navigation.show();
-        reader.setProperty("reader_navigation_dismissal", true);
-        reader.setProperty("reader_navigation_dismissal_plain", true);
+        setNavigationDismissal(&reader, true);
+        setNavigationDismissalPlain(&reader, true);
         requestScreenCleanup(&reader);
         updates.clear();
         submit();
@@ -254,10 +346,10 @@ int main(int argc, char **argv)
     }
     for (bool legacy : { true, false }) {
         setReaderRefreshWindow(&reader);
-        reader.setProperty("reader_dark", false);
+        kobalt::ui::WidgetTheme::setDark(&reader, false);
         const QRect keyboard(0, 280, 300, 120), editor(20, 20, 250, 40), key(100, 300, 40, 40);
-        reader.setProperty("reader_keyboard_bounds", keyboard);
-        reader.setProperty("reader_keyboard_editor_bounds", editor);
+        kobalt::platform::setKeyboardBounds(&reader, keyboard);
+        kobalt::platform::setKeyboardEditorBounds(&reader, editor);
         const quint64 policy = (legacy ? quint64(1) << 10 : quint64(1) << 38) | (1U << 3);
         const QRegion edits = QRegion(key) + editor;
         updates.clear();
@@ -281,9 +373,9 @@ int main(int argc, char **argv)
         // A rounded mask cuts a paint into one rectangle per row, and their
         // policies can differ. MTK must still show the paint as one update.
         setReaderRefreshWindow(&reader);
-        reader.setProperty("reader_dark", false);
-        reader.setProperty("reader_keyboard_bounds", QRect());
-        reader.setProperty("reader_keyboard_editor_bounds", QRect());
+        kobalt::ui::WidgetTheme::setDark(&reader, false);
+        kobalt::platform::setKeyboardBounds(&reader, QRect());
+        kobalt::platform::setKeyboardEditorBounds(&reader, QRect());
         const quint64 waveform = legacy ? quint64(1) << 10 : quint64(1) << 38;
         QRegion rows;
         FlushFlags wideFlags;
@@ -312,8 +404,8 @@ int main(int argc, char **argv)
     }
     // A selection drag uses the direct waveform in partial mode. The flush
     // after it redraws the dragged area once with the text waveform.
-    reader.setProperty("reader_refresh_backend", "mxc_epdc_fb");
-    reader.setProperty("reader_dark", false);
+    reader.driver = "mxc_epdc_fb";
+    kobalt::ui::WidgetTheme::setDark(&reader, false);
     for (bool legacy : { true, false }) {
         setReaderRefreshWindow(&reader);
         const QRect step(40, 60, 80, 40), next(50, 200, 40, 20);
@@ -326,12 +418,12 @@ int main(int argc, char **argv)
                 flushReader(&store, rect, reader.windowHandle(), {},
                             { { rect, automaticPartial } });
         };
-        reader.setProperty("reader_annotation_drag", true);
+        kobalt::platform::setAnnotationDragging(&reader, true);
         policies.clear();
         submit(step);
         require(policies.size() == 1 && policies[0] == ((1U << 5) | (1U << 2)),
                 "A drag step did not use the direct waveform in partial mode");
-        reader.setProperty("reader_annotation_drag", false);
+        kobalt::platform::setAnnotationDragging(&reader, false);
         policies.clear();
         submit(next);
         require(policies.size() == 2 && policies[0] == ((1U << 10) | (1U << 3)),
@@ -341,13 +433,20 @@ int main(int argc, char **argv)
         require(policies.size() == 1, "The drag cleanup repeated");
     }
     panel = AnimationPanel::Color;
-    reader.setProperty("reader_refresh_backend", "hwtcon");
-    reader.setProperty("reader_dark", false);
+    navigation.hide();
+    reader.driver = "hwtcon";
+    kobalt::ui::WidgetTheme::setDark(&reader, false);
     for (const bool legacy : { true, false }) {
         setReaderRefreshWindow(&reader);
         QTextEdit note(&reader);
-        note.setObjectName("noteText");
-        note.setProperty("reader_native_keyboard_editor", true);
+        {
+            QTextEdit previous(&reader);
+            kobalt::platform::setNoteEditor(&reader, &previous);
+            kobalt::platform::setNoteEditor(&reader, &note);
+        }
+        require(kobalt::platform::noteEditor(&reader) == &note,
+                "Deleting the old note detached its replacement");
+        kobalt::platform::setNativeKeyboardEditor(&note, &note, true);
         note.setGeometry(20, 70, 250, 120);
         note.show();
         note.setFocus();
@@ -358,9 +457,10 @@ int main(int argc, char **argv)
         const QRect typing(origin, QSize(140, 35));
         const QRect covered(origin + QPoint(20, 10), QSize(100, 18));
         const QRect exposed(55, 225, 140, 18);
-        reader.setProperty("reader_annotation_regions", QVariant::fromValue(QRegion(covered)));
-        reader.setProperty("reader_annotation_repairs",
-                           QVariant::fromValue(QRegion(covered) + exposed));
+        const QRect keyboard(0, 280, 300, 120);
+        const QRect underKeyboard(45, 320, 130, 18);
+        kobalt::platform::setKeyboardBounds(&reader, keyboard);
+        setAnnotationRegions(&reader, QRegion(covered), QRegion(covered) + exposed);
         const quint64 text = quint64(1) << (legacy ? 10 : 38);
         const quint64 image = quint64(1) << (legacy ? 6 : 37);
         constexpr quint64 full = 1U << 3, partial = 1U << 2;
@@ -378,29 +478,50 @@ int main(int argc, char **argv)
         submit(typing);
         require(policies == std::vector<quint64>{ text | partial },
                 "Typing over a covered colour highlight did not use partial text refresh");
+        // Qt can include the entire window in the damage from a keypress.
+        const QRegion highlights = QRegion(covered) + underKeyboard + exposed;
+        setAnnotationRegions(&reader, highlights, highlights);
+        submit(reader.rect());
+        require(policies == std::vector<quint64>{ image | full },
+                "The first note paint did not repair the visible highlight");
+        submit(reader.rect());
+        require(policies == std::vector<quint64>{ text | full },
+                "A key repaint requested another cleanup for the note background");
+        require(annotationRefresh(&reader).annotationRepairs == QRegion(covered) + underKeyboard,
+                "A key repaint consumed the covered highlight cleanup");
+        setAnnotationRegions(&reader, highlights, highlights);
+        submit(exposed);
+        require(policies == std::vector<quint64>{ image | full },
+                "Typing suppressed a pending repair for a changed highlight");
         // Done hides the keyboard and moves focus without closing the note.
         note.clearFocus();
-        note.setProperty("reader_native_keyboard_editor", false);
+        kobalt::platform::setNativeKeyboardEditor(&note, &note, false);
+        kobalt::platform::setKeyboardBounds(&reader, QRect());
+        submit(underKeyboard);
+        require(policies == std::vector<quint64>{ image | full },
+                "Closing the keyboard did not repair the highlight it exposed");
+        setAnnotationRegions(&reader, highlights, QRegion(covered) + exposed);
         submit(typing);
         require(policies == std::vector<quint64>{ text | full },
                 "Closing the keyboard requested image cleanup through the note");
         submit(typing.united(exposed));
         require(policies == std::vector<quint64>{ image | full },
                 "The note suppressed cleanup of an exposed highlight");
-        require(reader.property("reader_annotation_repairs").value<QRegion>() == QRegion(covered),
+        require(annotationRefresh(&reader).annotationRepairs == QRegion(covered),
                 "A mixed refresh consumed the hidden highlight cleanup");
         note.hide();
-        reader.setProperty("reader_annotation_regions", QVariant::fromValue(QRegion()));
+        setAnnotationRegions(&reader, {}, {});
         submit(typing);
         require(policies == std::vector<quint64>{ image | full },
                 "Dismissing the note did not repair the exposed page");
-        require(reader.property("reader_annotation_repairs").value<QRegion>().isEmpty(),
+        require(annotationRefresh(&reader).annotationRepairs.isEmpty(),
                 "The exposed highlight cleanup did not clear its pending damage");
     }
+    require(!kobalt::platform::noteEditor(&reader), "The reader retained a deleted note field");
     // Strong sends one full-mode reading update even when a sweep is requested.
     mtkIoctl = true;
     setReaderRefreshWindow(&reader);
-    reader.setProperty("reader_dark", false);
+    kobalt::ui::WidgetTheme::setDark(&reader, false);
     constexpr quint64 mtkText = quint64(1) << 38, fullMode = 1U << 3;
     auto submitTurn = [&](PageTurnRefresh strength, const QRegion &images, int direction = 0) {
         requestReadingRefresh(

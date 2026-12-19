@@ -207,6 +207,7 @@ enum css_decl_code {
     cssd_gap,
     cssd_row_gap,
     cssd_column_gap,
+    cssd_reader_line_height,
     cssd_stop,
     cssd_writing_mode_warning // Internal diagnostic declaration; no author-facing property.
 };
@@ -378,6 +379,7 @@ static const char * css_decl_name[] = {
     "gap",
     "row-gap",
     "column-gap",
+    "-cr-reader-line-height",
     NULL
 };
 
@@ -2682,10 +2684,11 @@ static bool check_at_media_condition( const char * &str, lxmlDocBase * doc, char
             skip_spaces(str);
         }
         // Then, parse any condition(s) that follows
-        if ( res && *str == '(' ) {
+        // Blaze: consume a rejected type's conditions to reach any comma and next query.
+        if ( *str == '(' ) {
             AtMediaLogicalConditionParser parser(doc, stop_char);
             parser.parse(str);
-            res = parser.getResult();
+            res = res && parser.getResult();
         }
         if ( negated )
             res = !res;
@@ -2698,6 +2701,14 @@ static bool check_at_media_condition( const char * &str, lxmlDocBase * doc, char
         break;
     }
     return final_res;
+}
+
+// Blaze: evaluate the attribute before processing any rules, including @import.
+bool LVMatchesMedia( const lString32 & media, lxmlDocBase * doc )
+{
+    lString8 query = UnicodeToUtf8(media);
+    const char * str = query.c_str();
+    return check_at_media_condition(str, doc, '\0');
 }
 
 enum css_atrule_code {
@@ -4957,6 +4968,18 @@ bool LVCssDeclaration::parse( const char * &decl, bool higher_importance, lxmlDo
                 }
                 break;
 
+            case cssd_reader_line_height:
+                {
+                    // Blaze: Only Kobalt's host stylesheet can supply the reader spacing.
+                    css_length_t length;
+                    if ( higher_importance && parse_number_value(decl, length, true)
+                            && length.type == css_val_percent && length.value > 0 ) {
+                        buf << (lUInt32)(prop_code | importance | parse_important(decl));
+                        buf << (lUInt32)length.value;
+                    }
+                }
+                break;
+
             // Next ones accept 1 length value (with possibly named values for borders
             // that we map to a length)
             // Any IF_g_PUSH... not matching will fall through.
@@ -6525,7 +6548,16 @@ void LVCssDeclaration::apply( css_style_rec_t * style, const ldomNode * node ) c
             style->Apply( read_length(p), &style->initial_letter, imp_bit_initial_letter, is_important );
             break;
         case cssd_line_height:
-            style->Apply( read_length(p), &style->line_height, imp_bit_line_height, is_important );
+            {
+                const css_length_t length = read_length(p);
+                style->Apply( length, &style->book_line_height, imp_bit_book_line_height, is_important );
+                style->Apply( length, &style->line_height, imp_bit_line_height, is_important );
+                style->flags |= STYLE_REC_FLAG_INHERITABLE_APPLIED;
+            }
+            break;
+        case cssd_reader_line_height:
+            style->Apply( css_length_t(css_val_reader_line_height, *p++), &style->line_height,
+                          imp_bit_line_height, is_important );
             style->flags |= STYLE_REC_FLAG_INHERITABLE_APPLIED;
             break;
         case cssd_letter_spacing:

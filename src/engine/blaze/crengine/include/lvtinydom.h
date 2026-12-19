@@ -2059,21 +2059,23 @@ public:
     bool isVisible();
     // returns true if text node char at offset is part of a word
     bool isVisibleWordChar();
+    // Blaze: search and word selection stop at visible <br> elements.
+    // Other callers can still move across the entire block.
     /// move to next text node
-    bool nextText( bool thisBlockOnly = false );
+    bool nextText( bool thisBlockOnly = false, bool stopAtBreak = false );
     /// move to previous text node
-    bool prevText( bool thisBlockOnly = false );
+    bool prevText( bool thisBlockOnly = false, bool stopAtBreak = false );
     /// move to next visible text node
-    bool nextVisibleText( bool thisBlockOnly = false );
+    bool nextVisibleText( bool thisBlockOnly = false, bool stopAtBreak = false );
     /// move to previous visible text node
-    bool prevVisibleText( bool thisBlockOnly = false );
+    bool prevVisibleText( bool thisBlockOnly = false, bool stopAtBreak = false );
     /// move to next text node or image
     bool nextTextOrImage( bool thisBlockOnly = false );
 
     /// move to prev visible char
-    bool prevVisibleChar( bool thisBlockOnly = false );
+    bool prevVisibleChar( bool thisBlockOnly = false, bool stopAtBreak = false );
     /// move to next visible char
-    bool nextVisibleChar( bool thisBlockOnly = false );
+    bool nextVisibleChar( bool thisBlockOnly = false, bool stopAtBreak = false );
 
     /// move to previous visible word beginning
     bool prevVisibleWordStart( bool thisBlockOnly = false );
@@ -2208,9 +2210,9 @@ struct ldomSearchOrigin {
     int offset;
 };
 
-lString32 ldomFoldSearchPattern(const lString32 & pattern, lUInt32 flags);
+lString32 ldomFoldSearchPattern(const lString32 & pattern, lUInt32 flags, bool caseInsensitive = true);
 bool ldomPrepareSearchBlock(ldomXPointerEx & next, const ldomXPointerEx & end,
-                           lString32 & text, LVArray<ldomSearchOrigin> & origins, lUInt32 flags);
+                           lString32 & text, LVArray<ldomSearchOrigin> & origins, lUInt32 flags, bool caseInsensitive = true);
 
 class ldomXRange {
     ldomXPointerEx _start;
@@ -2809,7 +2811,19 @@ private:
     // Blaze: the first block that a slice lays out, when the slice does
     // not start at the start of the spine item.
     ldomNode * _koblazeFirstBlock = NULL;
+    // Blaze: where the last block laid out in a slice ends, and whether it
+    // avoids a page break after it. See koblazeEnterBlock().
+    int _koblazeKeepEnd = -1;
+    bool _koblazeKeepNext = false;
+    bool _koblazeSliceKeepAfter = true;
     bool _koblazeDropEmptyPages = false;
+    // Blaze: see setKoblazeDropBlankPages().
+    bool _koblazeDropBlankPages = false;
+    // Blaze: see setKoblazeRelativeFontSizes().
+    bool _koblazeRelativeFontSizes = false;
+    // Blaze: see setKoblazeSliceStartMargin().
+    bool _koblazeKeepSliceStartMargin = true;
+    bool _koblazeSliceHadStartMargin = false;
     // Blaze: the characters of text below a node, by data index, and for
     // a parent the characters before each of its children. The text of a
     // loaded document does not change, so each node is counted once.
@@ -2868,6 +2882,23 @@ private:
         KoblazeSavedLayout(int pageBytes) : pages(pageBytes, false) {}
     };
     std::unique_ptr<KoblazeSavedLayout> _koblazeSavedLayout;
+
+    // Blaze: the rows of each child of the node that holds the spine items,
+    // so a lookup or a draw starts at the right child. See child_rows.cpp.
+    struct KoblazeChildRows {
+        bool valid = false;
+        bool usable = false; // false: walk every child
+        bool drawable = false; // false: the draw walks every child
+        lUInt32 parent = 0;
+        lUInt32 flags = 0;
+        // ends[i]: the largest bottom, with overflow, of children 0 to i.
+        // starts[i]: the smallest top of children i to the last one.
+        std::vector<int> ends;
+        std::vector<int> starts;
+        int builds = 0;
+    };
+    KoblazeChildRows _koblazeChildRows;
+    const KoblazeChildRows * koblazeChildRowsOf( ldomNode * parent, int count );
 
     bool _toc_from_cache_valid;
     lUInt32 _warnings_seen_bitmap;
@@ -2960,14 +2991,45 @@ public:
     /// less than `last`. The other blocks get no layout and are not drawn.
     /// The slice starts on a new page. A `last` of zero or less lays out
     /// everything, which is the default. After a change, call
-    /// forceReinitStyles() and render again.
-    void setKoblazeLayoutSlice( int first, int last ) {
+    /// forceReinitStyles() and render again. With `keepAfter`, a block
+    /// after `last` is laid out too when it is kept with the block before
+    /// it; see koblazeEnterBlock(). An exact end, such as the start of the
+    /// next slice, passes false.
+    void setKoblazeLayoutSlice( int first, int last, bool keepAfter = true ) {
         _koblazeSliceFirst = first > 0 ? first : 0;
         _koblazeSliceLast = last;
+        _koblazeSliceKeepAfter = keepAfter;
     }
     /// Blaze: leave out pages without height in the layouts that follow.
     /// See the comment in ldomDocument::render().
     void setKoblazeDropEmptyPages( bool drop ) { _koblazeDropEmptyPages = drop; }
+    /// Blaze: leave out pages that would show only margins or padding in the
+    /// layouts that follow. CSS keeps them, so the default keeps them too.
+    /// See PageSplitState2::flushCurrentPage().
+    void setKoblazeDropBlankPages( bool drop ) { _koblazeDropBlankPages = drop; }
+    /// Blaze: make every font size a fraction of the default font, so that a
+    /// host can scale the whole document exactly by changing that font. Fixed
+    /// sizes, such as px and pt, count as relative to a 16 px default font. The
+    /// root style takes the default font as 1 urem instead of whole screen
+    /// pixels, so nested em and percent sizes keep 1/256 of the default font
+    /// as their precision instead of being rounded to a pixel at each level.
+    /// CSS keeps fixed sizes fixed, so the default keeps the usual behavior.
+    /// Takes effect when the node styles are next computed; the flag is part
+    /// of the render context, so a change also lays the document out again.
+    void setKoblazeRelativeFontSizes( bool relative );
+    bool koblazeRelativeFontSizes() const { return _koblazeRelativeFontSizes; }
+    /// Blaze: whether a slice that does not start at the start of its spine
+    /// item puts the margin between its first block and the block before it
+    /// at the top of its first page. After a block that avoids a page break
+    /// after it, that margin is not discarded at a page break. The whole
+    /// spine item keeps it on the page of the block before when it fits
+    /// there, and moves it to the next page otherwise. Only the layout that
+    /// made the cut knows which, so the host says. Applies to the layouts
+    /// that follow; the default keeps the margin.
+    void setKoblazeSliceStartMargin( bool keep ) { _koblazeKeepSliceStartMargin = keep; }
+    /// Blaze: true when the last layout of a slice had such a margin at the
+    /// top of its first page, kept or left out.
+    bool koblazeSliceHadStartMargin() const { return _koblazeSliceHadStartMargin; }
     /// Blaze: the characters of the spine item that was laid out last, as
     /// the slices count them. Valid after a layout.
     int getKoblazeSpineItemChars() const { return _koblazeSpineItemChars; }
@@ -3005,6 +3067,26 @@ public:
     /// the settings and computes the styles again when they changed. False
     /// when those layout methods are not known; call forceReinitStyles() then.
     bool koblazeRelayout();
+    /// Blaze: for a lookup of row `y` among the `count` children of `parent`,
+    /// with `y` relative to `parent`. The first child that can hold the row or
+    /// a later one, and the last child that can hold the row or an earlier
+    /// one. The children left out are the ones that elementFromPoint() skips
+    /// on its first test. 0 and count - 1 when the rows are not known.
+    int koblazeFirstChildFrom( ldomNode * parent, int count, int y );
+    int koblazeLastChildUpTo( ldomNode * parent, int count, int y );
+    /// Blaze: for a draw of the rows from `top` to before `bottom`, relative
+    /// to `parent`. Sets the children to draw, from `first` to before `last`.
+    /// Leaves them alone when the rows are not known or a child can draw
+    /// outside its own rows.
+    void koblazeChildrenInRows( ldomNode * parent, int count, int top, int bottom, int & first, int & last );
+    /// Blaze: the layout record or the layout method of `node` changed.
+    void koblazeLayoutChanged( ldomNode * node ) {
+        if ( _koblazeChildRows.valid )
+            koblazeDropChildRows( node );
+    }
+    void koblazeDropChildRows( ldomNode * node = NULL );
+    /// Blaze: how many times the rows of the spine items were collected.
+    int koblazeChildRowsBuilds() const { return _koblazeChildRows.builds; }
 
     void forceReinitStyles() {
         dropStyles();
@@ -3427,8 +3509,14 @@ private:
     lString32 codeBasePrefix;
     lString32 tmpStylesheetLink;
     lString32 tmpStylesheetMediaCondition;
-    lString32Collection stylesheetLinks;
-    lString32Collection stylesheetLinksMediaConditions;
+    // Blaze: each <style> starts a new sheet, including a new @import prefix.
+    // Store it alongside <link> sheets in source order until we open the body.
+    struct HeadSheet {
+        lString32 link;
+        lString32 media;
+        lString32 text;
+    };
+    std::vector<HeadSheet> headSheets;
     bool insideTag;
     bool baseTagMet;
     int styleDetectionState;
@@ -3437,7 +3525,6 @@ private:
     ldomNode * baseElement;
     ldomNode * lastBaseElement;
 
-    lString32 headStyleText;
     int headStyleState;
 
     lString32 htmlDir;
@@ -3480,7 +3567,8 @@ public:
     {
         insideTag = false;
         baseTagMet = false;
-        headStyleText.clear();
+        headSheets.clear();
+        styleDetectionState = 0;
         headStyleState = 0;
         insideHtmlTag = false;
         htmlDir.clear();
@@ -3512,7 +3600,7 @@ public:
     virtual void OnText( const lChar32 * text, int len, lUInt32 flags )
     {
         if (headStyleState == 1) {
-            headStyleText << lString32(text, len);
+            headSheets.back().text << lString32(text, len);
             return;
         }
         if ( insideTag )

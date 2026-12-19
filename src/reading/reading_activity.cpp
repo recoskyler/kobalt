@@ -2,21 +2,14 @@
 #include <QDateTime>
 #include <QSet>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
 
 namespace kobalt::activity {
-QDate localDate(qint64 utcMilliseconds)
-{
-    return QDateTime::fromMSecsSinceEpoch(utcMilliseconds).date();
-}
-
 bool countsAsSession(const ActivitySession &session)
 {
     return session.milliseconds >= sessionMinimum;
-}
-
-QDate weekStart(const QDate &date)
-{
-    return date.addDays(1 - date.dayOfWeek());
 }
 
 namespace {
@@ -67,60 +60,6 @@ QVector<Streak> streaks(const QMap<QDate, qint64> &days)
     return runs;
 }
 
-// Older sessions only recorded their total duration. Use their starting
-// time to estimate the local hours when actual observations are unavailable.
-template <typename Visit>
-void visitHours(const ActivitySession &session, Visit visit)
-{
-    if (!session.hours.isEmpty()) {
-        for (auto day = session.hours.cbegin(); day != session.hours.cend(); ++day)
-            for (auto hour = day.value().cbegin(); hour != day.value().cend(); ++hour)
-                visit(day.key(), hour.key(), hour.value());
-        return;
-    }
-    qint64 left = session.milliseconds;
-    auto cursor = QDateTime::fromMSecsSinceEpoch(session.started);
-    while (left > 0) {
-        const auto time = cursor.time();
-        const qint64 hourLeft =
-                qint64(60 - time.minute()) * 60000 - time.second() * 1000 - time.msec();
-        const qint64 used = qMax<qint64>(1, qMin(left, hourLeft));
-        visit(cursor.date(), time.hour(), used);
-        left -= used;
-        cursor = cursor.addMSecs(used);
-    }
-}
-
-QMap<QDate, qint64> readingDays(const ActivityRecords &records, const QDate &today,
-                                const QMap<QDate, qint64> &unsaved)
-{
-    auto days = records.days;
-    // Old sessions can share an upgrade date with newly recorded time. Compare
-    // them only with the anonymous totals from older builds.
-    QMap<QDate, qint64> legacy, certain;
-    for (const auto &session : records.sessions) {
-        if (!session.hours.isEmpty())
-            continue;
-        visitHours(session, [&](const QDate &date, int, qint64 milliseconds) {
-            legacy[date] += milliseconds;
-            if (localDate(session.started) == localDate(session.observed))
-                certain[date] += milliseconds;
-        });
-    }
-    for (auto it = legacy.cbegin(); it != legacy.cend(); ++it) {
-        const auto recorded = records.recordedDays.value(it.key());
-        const auto anonymous = records.days.value(it.key()) - recorded;
-        days[it.key()] =
-                recorded + (anonymous ? qMax(anonymous, certain.value(it.key())) : it.value());
-    }
-    for (auto it = unsaved.cbegin(); it != unsaved.cend(); ++it)
-        days[it.key()] += it.value();
-    // Nothing after today belongs to the summary, even after a clock change.
-    for (auto it = days.upperBound(today); it != days.end();)
-        it = days.erase(it);
-    return days;
-}
-
 Caption captionForDays(const QMap<QDate, qint64> &days, const QDate &today)
 {
     Caption caption;
@@ -142,12 +81,11 @@ Caption summarizeCaption(const ActivityRecords &records, const QDate &today,
     return captionForDays(readingDays(records, today, unsaved), today);
 }
 
-Summary summarize(const ActivityRecords &records, const QDate &today,
-                  const QMap<QDate, qint64> &unsaved)
+static Summary daySummary(const ActivityRecords &records, const QDate &today,
+                          const QMap<QDate, qint64> &unsaved)
 {
     Summary summary;
     summary.today = today;
-    summary.hours = QVector<qint64>(24, 0);
     summary.days = readingDays(records, today, unsaved);
     const auto caption = captionForDays(summary.days, today);
     summary.todayMilliseconds = caption.todayMilliseconds;
@@ -181,13 +119,22 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
         summary.weekMilliseconds += qMax<qint64>(0, value);
     }
 
-    QSet<QString> todayBooks, allBooks, monthBooks, bestDayBooks;
-    QMap<QDate, QHash<QString, BookTotal>> months;
-    QHash<QString, BookTotal> hiddenBooks;
-    QHash<QString, const ActivitySession *> latest;
+    return summary;
+}
+
+using LatestSessions = QHash<QString, const ActivitySession *>;
+
+static LatestSessions latestSessions(const ActivityRecords &records, const QDate &today)
+{
+    LatestSessions latest;
     for (const auto &session : records.sessions)
         if (localDate(session.started) <= today)
             latest.insert(session.book, &session);
+    return latest;
+}
+
+static QHash<QString, QString> bookGroups(const LatestSessions &latest)
+{
     // Use the newest metadata for each stored key. Missing titles or authors
     // cannot identify a work, so those keys keep their own rows.
     QMap<QPair<QString, QString>, QString> namedBooks;
@@ -204,6 +151,85 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
             group = it.key();
         groupFor.insert(it.key(), group);
     }
+    return groupFor;
+}
+
+static void bookAndWordCounts(const ActivityRecords &records, Summary &summary)
+{
+    summary.finished = records.finished.size();
+    QSet<QString> reading;
+    for (const auto &session : records.sessions)
+        if (!records.finished.contains(session.identity)) {
+            const int percent = records.percent.value(session.identity, -1);
+            if (percent > 0 && percent < 100)
+                reading.insert(session.identity);
+        }
+    summary.inProgress = reading.size();
+
+    summary.words = records.words;
+    summary.wordsThisWeek = records.wordsThisWeek;
+}
+
+Summary summarizeOverview(const ActivityRecords &records, const QDate &today,
+                          const QMap<QDate, qint64> &unsaved)
+{
+    auto summary = daySummary(records, today, unsaved);
+    LatestSessions latest;
+    const auto month = monthOf(today);
+    QSet<QString> allBooks, monthBooks, todayBooks;
+    qint64 sessionTime = 0;
+    for (const auto &session : records.sessions) {
+        if (localDate(session.started) > today)
+            continue;
+        latest.insert(session.book, &session);
+        if (!countsAsSession(session))
+            continue;
+        ++summary.sessions;
+        sessionTime += session.milliseconds;
+        allBooks.insert(session.book);
+        using Observation = ActivitySession::Observation;
+        bool inMonth = session.overviewObservation >= Observation::ThisMonth;
+        bool onDay = session.overviewObservation == Observation::Today;
+        if (session.overviewObservation == Observation::None) {
+            // Legacy sessions carry active time but no observations. Use the same
+            // local-hour split as full Activity, including across midnight.
+            visitHours(session, [&](const QDate &date, int, qint64) {
+                inMonth |= date >= month && date <= today;
+                onDay |= date == today;
+            });
+        }
+        if (inMonth)
+            monthBooks.insert(session.book);
+        if (onDay) {
+            ++summary.todaySessions;
+            todayBooks.insert(session.book);
+        }
+    }
+    const auto groups = bookGroups(latest);
+    const auto countGroups = [&](const QSet<QString> &books) {
+        QSet<QString> unique;
+        for (const auto &book : books)
+            unique.insert(groups.value(book));
+        return unique.size();
+    };
+    summary.averageSession = summary.sessions ? sessionTime / summary.sessions : 0;
+    summary.books = countGroups(allBooks);
+    summary.booksThisMonth = countGroups(monthBooks);
+    summary.todayBooks = countGroups(todayBooks);
+    bookAndWordCounts(records, summary);
+    return summary;
+}
+
+Summary summarize(const ActivityRecords &records, const QDate &today,
+                  const QMap<QDate, qint64> &unsaved)
+{
+    auto summary = daySummary(records, today, unsaved);
+    summary.hours = QVector<qint64>(24, 0);
+    QSet<QString> todayBooks, allBooks, monthBooks, bestDayBooks;
+    QMap<QDate, QHash<QString, BookTotal>> months;
+    QHash<QString, BookTotal> hiddenBooks;
+    const auto latest = latestSessions(records, today);
+    const auto groupFor = bookGroups(latest);
     for (const auto &session : records.sessions) {
         const auto date = localDate(session.started);
         if (date > today)
@@ -305,18 +331,7 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
                                                  : left.title < right.title;
               });
 
-    summary.finished = records.finished.size();
-    QSet<QString> reading;
-    for (const auto &session : records.sessions)
-        if (!records.finished.contains(session.identity)) {
-            const int percent = records.percent.value(session.identity, -1);
-            if (percent > 0 && percent < 100)
-                reading.insert(session.identity);
-        }
-    summary.inProgress = reading.size();
-
-    summary.words = records.words;
-    summary.wordsThisWeek = records.wordsThisWeek;
+    bookAndWordCounts(records, summary);
 
     const int hours = int(summary.totalMilliseconds / 3600000);
     // Each kind has a ladder of targets. Activity shows the next and the last
@@ -353,16 +368,69 @@ QVector<ActivitySession> bookSessions(const ActivityRecords &records, const QStr
 }
 
 QMap<QDate, qint64> bookDays(const ActivityRecords &records, const QString &book,
-                             const QDate &today)
+                             const QDate &today, bool includeShortSessions)
 {
     QMap<QDate, qint64> days;
     for (const auto &session : records.sessions)
-        if (session.book == book && countsAsSession(session) && localDate(session.started) <= today)
+        if (session.book == book && (includeShortSessions || countsAsSession(session))
+            && localDate(session.started) <= today)
             visitHours(session, [&](const QDate &day, int, qint64 milliseconds) {
                 if (day <= today)
                     days[day] += milliseconds;
             });
     return days;
+}
+
+QDate bookFinishDate(const QMap<QDate, qint64> &days, const QDate &today, int percent,
+                     qint64 remainingMilliseconds)
+{
+    if (!today.isValid() || remainingMilliseconds <= 0)
+        return {};
+
+    constexpr int earlyPercent = 10;
+    // A three-reading-day half-life, rounded to thousandths, newest first.
+    constexpr std::array<int, 3> weights = { 1000, 794, 630 };
+    std::array<double, weights.size()> times{};
+    QDate newest, oldest;
+    int count = 0;
+    for (auto it = days.lowerBound(today); it != days.cbegin() && count < int(times.size());) {
+        --it;
+        if (it.value() < readingDayMinimum)
+            continue;
+        if (!count)
+            newest = it.key();
+        oldest = it.key();
+        times[count++] = double(it.value());
+    }
+    if (count < 2 && percent < earlyPercent)
+        return {};
+    if (!count) {
+        // At 10%, today's partial reading can seed the date until a day is complete.
+        const auto current = days.value(today);
+        if (current < readingDayMinimum)
+            return {};
+        times[count++] = double(current);
+    }
+
+    // The shorter day serves as the reference when there are only two days.
+    auto sorted = times;
+    std::sort(sorted.begin(), sorted.begin() + count);
+    const double cap = 1.25 * sorted[(count - 1) / 2];
+    double weightedTime = 0;
+    int totalWeight = 0;
+    for (int index = 0; index < count; ++index) {
+        weightedTime += qMin(times[index], cap) * weights[index];
+        totalWeight += weights[index];
+    }
+
+    // Use gaps between reading dates to turn reading days into calendar days.
+    const double span = count > 1 ? double(oldest.daysTo(newest)) : 1.0;
+    const int intervals = qMax(1, count - 1);
+    const double calendarDays = std::ceil(remainingMilliseconds * double(totalWeight) * span
+                                          / (weightedTime * intervals));
+    if (calendarDays > std::numeric_limits<int>::max())
+        return {};
+    return today.addDays(qMax(1, int(calendarDays)));
 }
 
 BookTotal bookTotal(const ActivityRecords &records, const QString &book, const QDate &today)

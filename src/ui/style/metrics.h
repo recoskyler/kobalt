@@ -136,6 +136,17 @@ inline constexpr Px checkboxSize{ 40 }, checkboxTop{ 4 }, labelLeft{ 0 }, toggle
 inline constexpr Px descriptionTop{ 48 }, descriptionBottom{ 16 };
 // Keep supporting text clear of the row edges when it sets the row's height.
 inline constexpr Px descriptionPadding{ 12 };
+// The Display tab's Modes row: a cell's padding above and below its content
+// and beside a neighbouring cell, its end padding after the check box, and
+// the check box, a little smaller than a Settings row's.
+inline constexpr Px modeCellTop{ 22 }, modeCellSide{ 24 }, modeCellEnd{ 16 };
+inline constexpr Px modeCheck{ 36 };
+// The widest page that shows the modes as cells; wider pages show Settings
+// rows. Like every size here, it is physical: 960 is 3.2 inches. A six-inch
+// page in portrait is about 880 wide beside the tab rail, and a phone's is
+// narrower. A seven-inch page is about 1040 at 125% text, and landscape
+// pages are wider still. 960 sits between the two.
+inline constexpr Px modeCellsWidth{ 960 };
 } // namespace settings
 
 namespace about {
@@ -204,7 +215,11 @@ inline constexpr TextPx bottomTabText{ 25 };
 inline constexpr TextPx captionText{ 22 }, numberText{ 22 };
 // The small label above a caption dropdown's value.
 inline constexpr TextPx captionLabelText{ 17 };
+// The distance between the centres of a list row's label and its note line.
+// It grows with the text, so larger labels keep their gap to the note.
+inline constexpr TextPx noteLinePitch{ 40 };
 inline constexpr Px captionSpacing{ 2 };
+inline constexpr Px themingRowHeight{ 140 };
 inline constexpr Px listActionHeight{ list::twoLines }, menuActionHeight{ 128 },
         optionHeight{ list::twoLines }, checkSize{ 48 };
 // Settings tabs stack an icon over a label, as the bottom tabs do. The rail
@@ -291,7 +306,11 @@ inline constexpr Px defaultHeaderText{ 24 }, defaultFooterText{ 24 };
 
 inline int textPixels(int size, bool footer)
 {
-    return px(size + (footer ? defaultFooterText.design() - defaultHeaderText.design() : 0));
+    const int design =
+            size + (footer ? defaultFooterText.design() - defaultHeaderText.design() : 0);
+    // The strip text follows the interface text size in effect. The strip
+    // keeps its height, so the page keeps its layout.
+    return textPx(design);
 }
 
 inline int stripDesignHeight(int size)
@@ -343,7 +362,7 @@ inline constexpr int hintDelayMilliseconds = 4000;
 inline constexpr qreal referenceWidth = 402, referenceHeight = 543;
 inline constexpr qreal brandText = 40.5, labelText = 14.25, hintText = 8;
 inline const QRectF icon{ 172, 160, 58.5, 63 };
-inline const QRectF cover{ 91, 57, 220, 330 };
+inline const QRectF cover{ 124, 112, 154, 231 };
 inline constexpr qreal iconBarHeight = 6.5, iconBarPitch = 11.3, finalBarWidth = 42.3;
 inline const QRectF brand{ 100, 242, 202, 58 };
 inline const QRectF label{ 60, 412, 282, 24 };
@@ -370,6 +389,9 @@ inline constexpr Px cardWidth{ 760 }, height{ 144 }, sideClearance{ 32 };
 inline constexpr PxMargins cardMargins{ 32, 28, 32, 28 };
 inline constexpr Px cardGap{ 20 }, headingGap{ 12 };
 inline constexpr Px progressHeight{ 32 };
+// Modal titles and descriptions are larger than Settings rows, so a dialog
+// reads as its own text rather than as a row.
+inline constexpr TextPx titleText{ 34 }, descriptionText{ 28 };
 
 inline QRect centered(const QSize &size)
 {
@@ -439,7 +461,6 @@ inline constexpr int excerptLines = 2;
 inline constexpr TextPx excerptText{ 32 };
 inline constexpr Px captionTop{ list::lineInset }, excerptTop{ 58 }, rowBottom{ list::lineInset };
 inline constexpr int excerptLineHeight = 130; // Percentage, independent of screen density.
-inline constexpr Px emptyTop{ 48 }, emptyBottom{ 40 };
 } // namespace search
 
 } // namespace kobalt::ui::metrics

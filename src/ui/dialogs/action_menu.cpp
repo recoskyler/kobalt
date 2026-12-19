@@ -2,7 +2,7 @@
 #include "ui/controls/buttons.h"
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
@@ -21,11 +21,10 @@ public:
     {
         setObjectName(item.name);
         setAccessibleName(item.text);
+        setAccessibleDescription(item.description);
         setFocusPolicy(Qt::StrongFocus);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        readerStyle(this,
-                    QString("QPushButton{min-height:%1px;max-height:%1px;padding:0;border:none;}")
-                            .arg(int(metrics::chrome::menuActionHeight)));
+        setLook(this, Look().fixedHeight(metrics::chrome::menuActionHeight).padded(0).unedged());
         setFixedHeight(metrics::chrome::menuActionHeight);
     }
 
@@ -36,7 +35,7 @@ protected:
         const auto colors = parentWidget() ? parentWidget()->palette() : palette();
         const auto paper = colors.color(QPalette::Window), ink = colors.color(QPalette::WindowText);
         const bool pressed = isEnabled() && isDown();
-        const auto foreground = isEnabled() ? ink : colors.color(QPalette::Mid);
+        const auto foreground = isEnabled() ? ink : themeColors(this).disabledLabel;
         painter.fillRect(rect(), pressed ? themeColors(this).pressedPaper : paper);
         if (divider)
             painter.fillRect(0, 0, width(),
@@ -63,8 +62,23 @@ protected:
                            QRect(width() - metrics::chrome::inset - side, (height() - side) / 2,
                                  side, side));
         }
-        drawOpticalText(painter, QRect(textLeft, 0, available, height()),
-                        elideInterfaceText(text(), painter.font(), available));
+        const auto title = elideInterfaceText(text(), painter.font(), available);
+        if (item.description.isEmpty()) {
+            drawOpticalText(painter, QRect(textLeft, 0, available, height()), title);
+        } else {
+            const auto detailFont = interfaceFont(metrics::chrome::descriptionText);
+            const auto detail = elideInterfaceText(item.description, detailFont, available);
+            const int titleHeight = interfaceInkBounds(title, painter.font()).height();
+            const int detailHeight = interfaceInkBounds(detail, detailFont).height();
+            const int gap = px(9);
+            const int top = (height() - titleHeight - gap - detailHeight) / 2;
+            drawOpticalText(painter, QRect(textLeft, top, available, titleHeight), title);
+            painter.setFont(detailFont);
+            painter.setPen(noteColor(this));
+            drawOpticalText(painter,
+                            QRect(textLeft, top + titleHeight + gap, available, detailHeight),
+                            detail);
+        }
     }
 
 private:
@@ -200,7 +214,7 @@ ActionMenu::ActionMenu(QWidget *parent, const ActionMenuHeader &header,
                        const QVector<ActionMenuItem> &items, const ActionMenuItem &headerAction)
     : ModalOverlay(parent)
 {
-    setProperty("reader_standard_modal", true);
+    setStandardModal(true);
     auto *rowsLayout = card()->rows();
     // The rows reach the card's two-pixel border; only the header keeps the card's margins.
     rowsLayout->setContentsMargins(2, 2, 2, 2);
@@ -244,7 +258,7 @@ ActionMenu::ActionMenu(QWidget *parent, const ActionMenuHeader &header,
             row->setChevron(item.chevron);
             if (divider)
                 row->setRule(Qt::TopEdge);
-            readerStyle(row, styles::font(metrics::chrome::labelText));
+            setTreeLook(row, looks::font(metrics::chrome::labelText));
             row->setEnabled(false);
             rows.append(row);
             rowsLayout->addWidget(row);

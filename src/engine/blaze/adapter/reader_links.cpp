@@ -3,6 +3,7 @@
 #include "support/qt_compat.h"
 #include "support/strings.h"
 #include "engine_document.h"
+#include "reader_links.h"
 #include "reader_source.h"
 #include "engine/engine_activity.h"
 #include <lvdocview.h>
@@ -83,12 +84,43 @@ void rememberTarget(ReaderSource &source, const QString &target, Target kind)
     source.linkTargets.insert(target, kind);
 }
 
+// The XML scan can rule out note hints, but only the engine can apply the
+// cascade. Keep this check bounded and let the engine handle imports.
+bool mayStyleNotes(const QString &css)
+{
+    return css.contains("-cr-hint", Qt::CaseInsensitive)
+            || css.contains("@import", Qt::CaseInsensitive);
+}
+
+bool sheetMayStyleNotes(ReaderSource &source, const QString &path, const QString &href)
+{
+    QUrl base;
+    base.setPath(path);
+    const auto url = base.resolved(QUrl(href));
+    if (!url.isRelative() || !url.host().isEmpty() || url.path().isEmpty())
+        return false;
+    const auto name = url.path();
+    if (const auto *known = source.noteStyles.object(name))
+        return *known;
+    stopPoint();
+    auto stream = source.container->OpenStream(domText(name).c_str(), LVOM_READ);
+    if (stream.isNull() || stream->GetSize() > 256 * 1024)
+        return true;
+    QByteArray bytes(int(stream->GetSize()), '\0');
+    lvsize_t count = 0;
+    if (stream->Read(bytes.data(), bytes.size(), &count) != LVERR_OK
+        || count != lvsize_t(bytes.size()))
+        return true;
+    const bool possible = mayStyleNotes(QString::fromUtf8(bytes));
+    source.noteStyles.insert(name, new bool(possible));
+    return possible;
+}
+
 // An interrupted or unavailable source leaves the target unknown.
-// Read only the linked chapter. When several visible links share it, stop after their IDs.
+// A non-preview lookup can read the target marker without opening a chapter view.
 ReaderSource::LinkTarget linkTargetKind(ReaderSource &source, const QString &path,
                                         const QString &id, const QString &target,
-                                        const std::function<bool()> &interrupted,
-                                        QHash<QString, Target> *wanted = nullptr)
+                                        const std::function<bool()> &interrupted)
 {
     const auto known = source.linkTargets.constFind(target);
     if (known != source.linkTargets.cend())
@@ -99,7 +131,8 @@ ReaderSource::LinkTarget linkTargetKind(ReaderSource &source, const QString &pat
     if (stream.isNull())
         return Target::Unknown;
     QXmlStreamReader xml;
-    QVector<bool> noteParents;
+    QVector<Target> noteParents;
+    bool inStyle = false, styled = false;
     constexpr int nearbyLimit = 512, maxNearbyIdLength = 128;
     constexpr int chunkSize = 16384;
     const QString prefix = target.left(target.size() - id.size());
@@ -115,12 +148,7 @@ ReaderSource::LinkTarget linkTargetKind(ReaderSource &source, const QString &pat
     const lvsize_t total = stream->GetSize();
     lvsize_t received = 0;
     Target match = Target::Unknown;
-    int remaining = wanted ? wanted->size() : 0;
     const auto incomplete = [&] {
-        // A later read can retry each outstanding link. The first link might already
-        // have reached its ID before the group needed another chunk.
-        if (wanted)
-            wanted->clear();
         if (match != Target::Unknown)
             rememberTarget(source, target, match);
         return match;
@@ -141,31 +169,38 @@ ReaderSource::LinkTarget linkTargetKind(ReaderSource &source, const QString &pat
         while (!xml.atEnd()) {
             stopPoint();
             xml.readNext();
-            if (xml.isEndElement() && !noteParents.isEmpty())
+            if (xml.isEndElement() && !noteParents.isEmpty()) {
                 noteParents.removeLast();
+                if (xml.name() == QLatin1String("style"))
+                    inStyle = false;
+            }
+            if (inStyle && xml.isCharacters() && !styled)
+                styled = mayStyleNotes(xml.text().toString());
             if (!xml.isStartElement())
                 continue;
             const auto attributes = xml.attributes();
-            noteParents.append(
-                    (!noteParents.isEmpty() && noteParents.last())
-                    || std::any_of(attributes.cbegin(), attributes.cend(), popupNoteMarker));
+            if (xml.name() == QLatin1String("style"))
+                inStyle = true;
+            if (!styled && xml.name() == QLatin1String("link")
+                && attributes.value("rel").toString().compare("stylesheet", Qt::CaseInsensitive)
+                        == 0)
+                styled = sheetMayStyleNotes(source, path, attributes.value("href").toString());
+            auto kind = noteParents.isEmpty() ? Target::Passage : noteParents.last();
+            if (std::any_of(attributes.cbegin(), attributes.cend(), popupNoteMarker))
+                kind = Target::Footnote;
+            else if (kind == Target::Passage
+                     && (styled || mayStyleNotes(attributes.value("style").toString())))
+                kind = Target::Styled;
+            noteParents.append(kind);
             for (const auto &attribute : attributes) {
                 if (attribute.name() != QLatin1String("id")
                     && !(xml.name() == QLatin1String("a")
                          && attribute.name() == QLatin1String("name")))
                     continue;
-                const Target kind = noteParents.last() ? Target::Footnote : Target::Passage;
-                if (remaining) {
-                    auto it = wanted->find(attribute.value().toString());
-                    if (it != wanted->end() && it.value() == Target::Unknown) {
-                        it.value() = kind;
-                        --remaining;
-                    }
-                }
                 if (match == Target::Unknown && attribute.value() == id) {
                     // Early targets cost no extra XML tokens. For a deeper target, finish
                     // this chunk so the next note can reuse its ID without another scan.
-                    if (!remaining && (received <= chunkSize || encountered.size() >= room))
+                    if (received <= chunkSize || encountered.size() >= room)
                         return remember(kind);
                     match = kind;
                 }
@@ -177,19 +212,13 @@ ReaderSource::LinkTarget linkTargetKind(ReaderSource &source, const QString &pat
                 }
             }
         }
-        if (match != Target::Unknown && !remaining)
+        if (match != Target::Unknown)
             return remember(match);
         if (xml.hasError() && xml.error() != QXmlStreamReader::PrematureEndOfDocumentError)
             return incomplete();
     }
     if (xml.hasError())
         return incomplete();
-    if (wanted) {
-        for (auto it = wanted->begin(); it != wanted->end(); ++it) {
-            if (it.value() == Target::Unknown)
-                it.value() = Target::Missing;
-        }
-    }
     return remember(match == Target::Unknown ? Target::Missing : match);
 }
 
@@ -219,9 +248,9 @@ bool token(ldomNode *node, const char *name, const char *value, bool anyNamespac
     return hasToken(attributeOf(node, name, anyNamespace), value);
 }
 
-// A link on a page asks this of each ancestor of its target: each
-// attribute is read once.
-bool noteElement(ldomNode *node)
+// Check each ancestor of the selected target for publisher note markup.
+// Note bodies also match the extra classes.
+bool noteElement(ldomNode *node, std::initializer_list<const char *> extraClasses = {})
 {
     const auto type = attributeOf(node, "type", true);
     for (const auto *value : { "footnote", "endnote", "note", "rearnote" })
@@ -232,7 +261,20 @@ bool noteElement(ldomNode *node)
         if (hasToken(role, value))
             return true;
     const auto classes = attributeOf(node, "class");
-    return hasToken(classes, "footnote") || hasToken(classes, "endnote");
+    if (classes.empty())
+        return false;
+    // Split once: the body size measurement asks this of every element.
+    static const QRegularExpression space(QStringLiteral("\\s+"));
+    const auto words = text(classes).split(space, kobalt::qt::skipEmptyParts);
+    const auto has = [&words](const char *value) {
+        return words.contains(QString::fromLatin1(value), Qt::CaseInsensitive);
+    };
+    if (has("footnote") || has("endnote"))
+        return true;
+    for (const auto *value : extraClasses)
+        if (has(value))
+            return true;
+    return false;
 }
 
 enum class NoteMatch { Unmarked, Explicit, Passage };
@@ -424,13 +466,13 @@ bool chapterTarget(LVTocItem *root, ldomNode *target)
     return false;
 }
 
-bool inferredNote(ldomNode *source, ldomNode *target, LVTocItem *toc)
+// Whether an unmarked link looks like a reference to a note: a number or a
+// mark, or raised or lowered text, inside a longer paragraph. Most internal
+// links are words or chapter titles, and this needs the link alone, not its
+// target.
+bool noteLikeReference(ldomNode *source)
 {
-    const ldomXPointerEx reference(source, 0), destination(target, 0);
-    if (target->isNodeName("DocFragment") || target->isNodeName("body")
-        || target->isNodeName("html") || reference.compare(destination) > 0) {
-        return false;
-    }
+    const ldomXPointerEx reference(source, 0);
     lString32 label, paragraph;
     int visited = 0;
     if (!plainText(source, label, inferredNoteTextLimit, visited)) {
@@ -450,15 +492,24 @@ bool inferredNote(ldomNode *source, ldomNode *target, LVTocItem *toc)
     auto *block = reference.getFinalNode();
     if (block) {
         visited = 0;
-        const bool complete = plainText(block, paragraph, label.length(), visited);
+        const bool complete = plainText(block, paragraph, label.length(), visited, 0, !hasText);
         if (visited > noteNodeLimit || (complete && paragraph == label)) {
             return false;
         }
     }
-    // Most internal links are words or chapter titles. Check the reference
-    // first so those links need no TOC or target-subtree scan.
-    if ((!(hasText && noteMarker(label)) && !shiftedReference(source, block))
-        || chapterTarget(toc, target)) {
+    return (hasText && noteMarker(label)) || shiftedReference(source, block);
+}
+
+bool inferredNote(ldomNode *source, ldomNode *target, LVTocItem *toc)
+{
+    const ldomXPointerEx reference(source, 0), destination(target, 0);
+    if (target->isNodeName("DocFragment") || target->isNodeName("body")
+        || target->isNodeName("html") || reference.compare(destination) > 0) {
+        return false;
+    }
+    // Check the reference first, so that a word or a chapter title needs no
+    // TOC or target-subtree scan.
+    if (!noteLikeReference(source) || chapterTarget(toc, target)) {
         return false;
     }
     int ancestors = 0;
@@ -473,7 +524,7 @@ bool inferredNote(ldomNode *source, ldomNode *target, LVTocItem *toc)
     }
     ldomXPointerEx current(target, 0), end(target, 0);
     end.lastInnerNode();
-    visited = 0;
+    int visited = 0;
     do {
         engineActivity().checkpoint();
         if (++visited > noteNodeLimit || heading(current.getNode())) {
@@ -517,6 +568,12 @@ bool endsNote(ldomNode *node, int &visited, int depth = 0, bool descendants = tr
     return false;
 }
 
+// markPageNotes records Gutenberg boundaries even when page notes are off.
+bool labeledNote(ldomNode *node)
+{
+    return node->isNodeName("p") && node->getAttributeValue("data-kobalt-page-note") == U"start";
+}
+
 QVector<ldomNode *> noteParts(ldomNode *target, bool contained)
 {
     auto *note = target;
@@ -530,6 +587,20 @@ QVector<ldomNode *> noteParts(ldomNode *target, bool contained)
     if (!note->isNodeName("body") && !note->isNodeName("DocFragment")
         && !note->isNodeName("html")) {
         parts.append(note);
+    }
+    if (contained && labeledNote(note)) {
+        auto *group = note->getParentNode();
+        const int start = note->getNodeIndex();
+        for (int i = start + 1; i < group->getChildCount(); ++i) {
+            engineActivity().checkpoint();
+            if (i - start >= noteNodeLimit)
+                return {};
+            auto *next = group->getChildNode(i);
+            if (labeledNote(next))
+                break;
+            parts.append(next);
+        }
+        return parts;
     }
     if (contained || (note->getChildCount() && !ldomXPointerEx(note, 0).isFinalNode())) {
         return parts;
@@ -652,7 +723,9 @@ bool xmlNoteMarker(const QXmlStreamAttribute &attribute, bool popup)
         && name != QLatin1String("class"))
         return false;
     const auto values = attribute.value().toString().simplified().split(' ');
-    for (const auto &value : values) {
+    for (const auto &word : values) {
+        // Popup lookup must agree with noteElement. Page layout uses exact CSS tokens.
+        const auto value = popup ? word.toLower() : word;
         if (name == QLatin1String("type")
             && (value == "note" || value == "footnote" || value == "endnote"
                 || value == "rearnote"))
@@ -663,8 +736,7 @@ bool xmlNoteMarker(const QXmlStreamAttribute &attribute, bool popup)
             return true;
         // A class-only endnote can open a popup without becoming a page note.
         if (name == QLatin1String("class")
-            && (value == "_idFootnote" || value == "footnote"
-                || (popup && value.compare(QLatin1String("endnote"), Qt::CaseInsensitive) == 0)))
+            && (word == "_idFootnote" || value == "footnote" || (popup && value == "endnote")))
             return true;
     }
     return false;
@@ -680,6 +752,12 @@ bool pageNoteMarker(const QXmlStreamAttribute &attribute)
     return xmlNoteMarker(attribute, false);
 }
 } // namespace
+
+bool noteContent(ldomNode *node)
+{
+    return !attributeOf(node, "data-kobalt-page-note").empty()
+            || noteElement(node, { "_idFootnote", "_idFootnotes" });
+}
 
 EngineDocument::PageNoteLayout EngineDocument::pageNoteLayout()
 {
@@ -782,7 +860,8 @@ EngineDocument::PageNoteLayout EngineDocument::pageNoteLayout()
 void EngineDocument::markPageNotes()
 {
     auto *document = engine_->getDocument();
-    if (document->getProps()->getIntDef("kobalt.page-notes.version", 0) == 1)
+    constexpr int markerVersion = 2;
+    if (document->getProps()->getIntDef("kobalt.page-notes.version", 0) == markerVersion)
         return;
     const auto marker = document->getAttrNameIndex("data-kobalt-page-note");
     bool changed = false;
@@ -807,15 +886,21 @@ void EngineDocument::markPageNotes()
             pending.append(node->getChildNode(i));
     }
     // Gutenberg sometimes puts several notes in one .footnote container.
-    // A labeled backlink starts each note; unlabeled paragraphs continue it.
+    // A labeled paragraph starts each note. Lists and quotes can continue it
+    // but their nested links must not start a new note.
     for (auto *group : groups) {
         bool started = false;
         for (int i = 0; i < group->getChildCount(); ++i) {
-            auto *paragraph = group->getChildNode(i);
-            if (!paragraph->isNodeName("p"))
+            auto *block = group->getChildNode(i);
+            if (!block->isNodeName("p")) {
+                if (started
+                    && (block->isNodeName("ul") || block->isNodeName("ol")
+                        || block->isNodeName("blockquote")))
+                    block->setAttributeValue(0, marker, U"extend");
                 continue;
+            }
             bool label = false;
-            QVector<ldomNode *> children{ paragraph };
+            QVector<ldomNode *> children{ block };
             while (!children.isEmpty()) {
                 engineActivity().checkpoint();
                 auto *child = children.takeLast();
@@ -827,7 +912,7 @@ void EngineDocument::markPageNotes()
                     children.append(child->getChildNode(j));
             }
             if (label || started) {
-                paragraph->setAttributeValue(0, marker, label ? U"start" : U"extend");
+                block->setAttributeValue(0, marker, label ? U"start" : U"extend");
                 changed = true;
                 started = true;
                 group->setAttributeValue(0, marker, U"box");
@@ -835,7 +920,7 @@ void EngineDocument::markPageNotes()
             }
         }
     }
-    document->getProps()->setInt("kobalt.page-notes.version", 1);
+    document->getProps()->setInt("kobalt.page-notes.version", markerVersion);
     document->setCacheFileStale(true);
     if (changed) {
         document->forceReinitStyles();
@@ -843,12 +928,29 @@ void EngineDocument::markPageNotes()
     }
 }
 
-struct EngineDocument::OffPageLink
+static QUrl websiteUrl(ldomNode *node)
 {
-    int item = -1, link = -1;
-    QString id, target;
-    NoteMatch reference = NoteMatch::Unmarked;
-};
+    const QUrl url(text(node->getAttributeValue("href")));
+    if (url.isValid() && !url.host().isEmpty()
+        && (url.scheme() == "https" || url.scheme() == "http"))
+        return url;
+    return {};
+}
+
+static LinkKind sourceLinkKind(ldomNode *node, const lString32 &href)
+{
+    if (href[0] != '#')
+        return websiteUrl(node).isEmpty() ? LinkKind::Unavailable : LinkKind::Website;
+    switch (noteReference(node)) {
+    case NoteMatch::Explicit:
+        return LinkKind::Footnote;
+    case NoteMatch::Passage:
+        return LinkKind::Passage;
+    case NoteMatch::Unmarked:
+        return LinkKind::Unresolved;
+    }
+    return LinkKind::Unresolved;
+}
 
 QVector<PageLink> EngineDocument::pageLinks()
 {
@@ -910,64 +1012,47 @@ QVector<PageLink> EngineDocument::pageLinks()
             }
         }
     }
-    QVector<OffPageLink> pending;
     for (int i = 0; i < links.length(); ++i) {
         engineActivity().checkpoint();
         auto *range = links[i];
         ldomXPointer source;
-        if (range->getHRef(source).empty() || source.isNull())
+        const auto href = range->getHRef(source);
+        if (href.empty() || source.isNull())
             continue;
-        const auto rectangles = rangeRects(text(range->getStart().toString()),
-                                           text(range->getEnd().toString()), true);
+        // Source positions cannot preserve endpoints in CSS-generated content.
+        QVector<QRect> rectangles;
+        appendRangeRects(*range, true, rectangles);
         if (rectangles.isEmpty())
             continue;
         const auto position = text(source.toString());
-        OffPageLink request;
-        const auto kind = inspectLink(position, false, {}, &request).kind;
-        if (request.item >= 0) {
-            request.link = result.size();
-            pending.append(std::move(request));
-        }
-        result.append({ position, rectangles, kind });
-    }
-    // A contents page can point to several IDs in one XHTML file. Classify those
-    // visible targets in one scan, preserving their order and the work bound per group.
-    const auto items = pending.isEmpty() ? QStringList() : spineItems();
-    for (int first = 0; first < pending.size();) {
-        const auto &request = pending[first];
-        int end = first + 1;
-        while (end < pending.size() && end - first < 32 && pending[end].item == request.item)
-            ++end;
-        QHash<QString, Target> wanted;
-        if (end - first > 1) {
-            for (int i = first; i < end; ++i)
-                wanted.insert(pending[i].id, Target::Unknown);
-        }
-        const auto path = items.value(request.item);
-        for (int i = first; i < end; ++i) {
-            const auto &link = pending[i];
-            auto kind = wanted.value(link.id, Target::Unknown);
-            if (kind == Target::Unknown) {
-                kind = linkTargetKind(*source_, path, link.id, link.target, interrupt_,
-                                      i == first && wanted.size() > 1 ? &wanted : nullptr);
-            } else {
-                rememberTarget(*source_, link.target, kind);
-            }
-            result[link.link].kind = remoteKind(link.reference, kind);
-        }
-        first = end;
+        const auto kind = sourceLinkKind(source.getNode(), href);
+        result.append({ position, std::move(rectangles), kind });
     }
     return result;
 }
 
-LinkDetails EngineDocument::linkDetails(const QString &source, bool preview,
-                                        const std::function<bool()> &current)
+QString EngineDocument::linkDestination(ldomNode *target)
 {
-    return inspectLink(source, preview, current, nullptr);
+    ldomXPointer destination(target, 0);
+    const auto position = text(destination.toString());
+    if (destination.toPoint().y >= 0)
+        return position;
+    // A passage outside the current slice has no coordinates until the jump.
+    if (!slices())
+        return {};
+    const int offset = textBefore(position);
+    if (offset < 0 || (offset >= sliceFirst_ && offset < sliceEnd_))
+        return {};
+    for (auto *parent = target; parent; parent = parent->getParentNode()) {
+        const auto style = parent->getStyle();
+        if (!style.isNull() && style->display == css_d_none)
+            return {};
+    }
+    return position;
 }
 
-LinkDetails EngineDocument::inspectLink(const QString &source, bool preview,
-                                        const std::function<bool()> &current, OffPageLink *offPage)
+LinkDetails EngineDocument::linkDetails(const QString &source, bool preview,
+                                        const std::function<bool()> &current, bool noteOnly)
 {
     LinkDetails result;
     if (!engine_ || (current && !current()))
@@ -979,26 +1064,27 @@ LinkDetails EngineDocument::inspectLink(const QString &source, bool preview,
     if (href.empty() || link.isNull())
         return result;
     auto *node = link.getNode();
-    if (preview)
+    if (preview) {
         result.label = text(node->getText(' ', 256)).trimmed();
+        const auto style = node->getStyle();
+        result.vertical = !style.isNull() && css_wm_is_vertical(style->writing_mode);
+    }
     result.kind = LinkKind::Unavailable;
     result.error = strings::get("error.this_passage_is_unavailable");
     if (href[0] != '#') {
         // getHRef decodes external URLs, including escaped path and query separators.
-        const QUrl url(text(node->getAttributeValue("href")));
-        if (url.isValid() && !url.host().isEmpty()
-            && (url.scheme() == "https" || url.scheme() == "http")) {
+        const auto url = websiteUrl(node);
+        if (!url.isEmpty()) {
             result.kind = LinkKind::Website;
             result.target = url.toString(QUrl::FullyEncoded);
             result.error.clear();
         }
         return result;
     }
-    // A fragment is a URI component. Decode it once before comparing it
-    // with the Unicode id from the XHTML.
+    auto match = noteReference(node);
+    // Compare the decoded URI fragment with the Unicode ID from XHTML.
     const auto id = DecodeHTMLUrlString(href.substr(1));
     auto *target = doc->getNodeById(doc->findAttrValueIndex(id.c_str()));
-    auto match = noteReference(node);
     // In chapter mode the target can be in a spine item that is not loaded.
     // The engine names a link into spine item n "#_doc_fragment_n_ id".
     EngineDocument *targetDocument = this;
@@ -1009,31 +1095,31 @@ LinkDetails EngineDocument::inspectLink(const QString &source, bool preview,
         const int item = found.hasMatch() ? found.captured(1).toInt() : -1;
         if (item < 0 || (item >= windowFirst_ && item <= windowLast_))
             return result;
-        // The kind of a link on the page needs no layout. A missing target
+        // A lookup without a preview needs no side-window layout. A missing target
         // stays unavailable; a note without markup remains a guess.
-        if (!preview) {
+        // A tap on an ordinary word can skip layout when the target markup
+        // rules out a note. Leave possible CSS hints to the styled document.
+        const bool markupDecides =
+                noteOnly && match != NoteMatch::Explicit && !noteLikeReference(node);
+        if (!preview || markupDecides) {
             const auto target = text(id);
             Target kind = Target::Unknown;
             if (source_) {
                 kind = source_->linkTargets.value(target, Target::Unknown);
                 if (kind == Target::Unknown) {
                     const auto rawId = target.mid(found.capturedLength());
-                    if (offPage) {
-                        offPage->item = item;
-                        offPage->id = rawId;
-                        offPage->target = target;
-                        offPage->reference = match;
-                        return result;
-                    }
                     kind = linkTargetKind(*source_, spineItems().value(item), rawId, target,
                                           interrupt_);
                 }
             }
-            result.kind = remoteKind(match, kind);
-            if (result.kind == LinkKind::Unavailable)
+            const bool decided = !preview || kind == Target::Missing || kind == Target::Passage;
+            if (decided) {
+                result.kind = remoteKind(match, kind);
+                if (result.kind == LinkKind::Unavailable)
+                    return result;
+                result.error.clear();
                 return result;
-            result.error.clear();
-            return result;
+            }
         }
         if (slicePages_ > 0) {
             targetDocument = openLookupUnit(item, current);
@@ -1067,46 +1153,30 @@ LinkDetails EngineDocument::inspectLink(const QString &source, bool preview,
             break;
         }
         const auto style = parent->getStyle();
-        if (noteElement(parent) || (!style.isNull() && STYLE_HAS_CR_HINT(style, FOOTNOTE))) {
+        if (labeledNote(parent) || noteElement(parent)
+            || (!style.isNull() && STYLE_HAS_CR_HINT(style, FOOTNOTE))) {
             note = parent;
             match = NoteMatch::Explicit;
             contained = true;
             break;
         }
     }
-    ldomXPointer destination(target, 0);
-    // The destination may be in another slice of this document or of a chapter
-    // opened for the link. Such a block has no coordinates until the jump.
-    const auto position = text(destination.toString());
-    bool navigable = destination.toPoint().y >= 0;
-    if (!navigable && targetDocument->slices()) {
-        const int offset = targetDocument->textBefore(position);
-        navigable = offset >= 0
-                && (offset < targetDocument->sliceFirst_ || offset >= targetDocument->sliceEnd_);
-        for (auto *parent = target; navigable && parent; parent = parent->getParentNode()) {
-            const auto style = parent->getStyle();
-            if (!style.isNull() && style->display == css_d_none)
-                navigable = false;
-        }
-    }
-    if (navigable) {
-        result.target = position;
-        if (preview) {
-            if (targetDocument != this)
-                targetDocument->setChapters(contents_, graph_);
-            result.chapter = targetDocument->chapterTitle(result.target);
-        }
+    result.target = targetDocument->linkDestination(target);
+    if (preview && !result.target.isEmpty()) {
+        if (targetDocument != this)
+            targetDocument->setChapters(contents_, graph_);
+        result.chapter = targetDocument->chapterTitle(result.target);
     }
     if (!result.target.isEmpty()) {
         result.kind = LinkKind::Passage;
         result.error.clear();
     }
     const bool inferred = match == NoteMatch::Unmarked
-            && inferredNote(node, target, targetDocument->engine_->getToc());
+            && inferredNote(node, target, target->getDocument()->getToc());
     if (match != NoteMatch::Explicit && !inferred) {
         return result;
     }
-    // Explicit notes need no preview serialization when a frame only needs their kind.
+    // Explicit notes need no serialization for a lookup without a preview.
     // Inferred notes still use the same bounded-content check as the popup.
     if (!preview && match == NoteMatch::Explicit) {
         result.kind = LinkKind::Footnote;

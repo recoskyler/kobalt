@@ -803,7 +803,44 @@ qint64 privateInterfaceFontBytes()
     return bytes;
 }
 
-QByteArray nativeEditorFontData(const QFont &font)
+namespace {
+// Controls and formatting marks take part in shaping but do not require a glyph.
+bool needsGlyph(uint character)
+{
+    const auto category = QChar::category(character);
+    return category != QChar::Other_Control && category != QChar::Other_Format;
+}
+
+bool faceCoversText(FT_Face face, const uint *characters, int count)
+{
+    if (!face)
+        return false;
+    for (int i = 0; i < count; ++i)
+        if (needsGlyph(characters[i]) && !FT_Get_Char_Index(face, characters[i]))
+            return false;
+    return true;
+}
+} // namespace
+
+QFont brandFontForText(int pixels, const QString &text)
+{
+    const auto display = brandFont(pixels);
+    if (!needsPrivateText(text, display))
+        return display;
+    const auto characters = text.toUcs4();
+    const auto covers = [&](const QFont &font) {
+        return faceCoversText(primaryFace(font), characters.constData(), characters.size());
+    };
+    if (covers(display))
+        return display;
+    auto fallback = display;
+    const auto libron = QStringLiteral("Libron");
+    fallback.setFamily(privateInterfaceFontRegistered(libron) ? libron
+                                                              : QStringLiteral("IBM Plex Sans"));
+    return covers(fallback) ? fallback : display;
+}
+
+QByteArray nativeEditorFontData(const QFont &font, const QString &word)
 {
     const auto *registered = registeredFace(font);
     if (!registered)
@@ -811,6 +848,9 @@ QByteArray nativeEditorFontData(const QFont &font)
     const auto face = fonts().face(registered->file, registered->index);
     if (!face || face->num_faces != 1 || QByteArray(FT_Get_Font_Format(face)) != "TrueType")
         return {};
+    for (const auto character : word.toUcs4())
+        if (!FT_Get_Char_Index(face, character))
+            return {};
     return fonts().sources.value(registered->file);
 }
 
@@ -1108,23 +1148,8 @@ static PrivateText layoutPrivateText(const QString &input, const QFont &font, in
         if (!clusterSize) {
             continue;
         }
-        auto covers = [&](FT_Face face) {
-            if (!face) {
-                return false;
-            }
-            // Control characters, such as a tab or the line breaks a label
-            // measures, and format characters have no glyph to find. No
-            // bundled font maps them, so counting them as missing would
-            // open every fallback file, the CJK collection included.
-            for (int i = 0; i < clusterSize; ++i) {
-                const auto character = cluster[i];
-                const auto category = QChar::category(character);
-                if (category != QChar::Other_Control && category != QChar::Other_Format
-                    && !FT_Get_Char_Index(face, character)) {
-                    return false;
-                }
-            }
-            return true;
+        const auto covers = [&](FT_Face face) {
+            return faceCoversText(face, cluster, clusterSize);
         };
         FT_Face requested = primary;
         const QFont *requestedFont = &font;
@@ -1165,8 +1190,7 @@ static PrivateText layoutPrivateText(const QString &input, const QFont &font, in
                     }
                     const auto possible = [&](const QString &candidate) {
                         for (int i = 0; i < clusterSize; ++i) {
-                            const auto category = QChar::category(cluster[i]);
-                            if (category != QChar::Other_Control && category != QChar::Other_Format
+                            if (needsGlyph(cluster[i])
                                 && !fonts().mayCover(candidate, 0, cluster[i]))
                                 return false;
                         }
@@ -1908,13 +1932,13 @@ QSize PrivateTextLabel::minimumSizeHint() const
     return needsPrivateText(text(), font()) ? QSize() : QLabel::minimumSizeHint();
 }
 
-void PrivateTextLabel::paintEvent(QPaintEvent *event)
+void PrivateTextLabel::paintEvent(QPaintEvent *)
 {
+    QPainter painter(this);
     if (!needsPrivateText(text(), font()) && !(wordWrap() && maximumLines > 0)) {
-        QLabel::paintEvent(event);
+        paintLabelText(painter, this);
         return;
     }
-    QPainter painter(this);
     painter.setFont(font());
     painter.setPen(palette().color(QPalette::WindowText));
     const auto visual = QStyle::visualAlignment(

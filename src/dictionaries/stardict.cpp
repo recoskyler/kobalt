@@ -1,5 +1,6 @@
 #include "stardict.h"
 #include "support/main_thread.h"
+#include "storage/reader_storage.h"
 #include "support/strings.h"
 #include <QFile>
 #include <QDateTime>
@@ -216,7 +217,8 @@ struct Body
 };
 
 bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCount, QString *error,
-           const std::function<bool()> &cancelled, quint32 expectedCount)
+           const std::function<bool()> &cancelled, quint32 expectedCount,
+           const std::function<void(quint32)> &progress)
 {
     QFile file(path);
     mainthread::BlockingOperation blockingOperation("dictionary-index-write");
@@ -228,6 +230,8 @@ bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCoun
     while (!file.atEnd()) {
         if (cancelled && cancelled())
             return fail(error, strings::get("dictionaries.installation_cancelled"));
+        if (progress && count % 4096 == 0)
+            progress(count);
         const qint64 position = file.pos();
         if (position > 0xffffffffLL)
             return fail(error, strings::get("dictionaries.dictionary_index_is_too_large"));
@@ -313,7 +317,8 @@ StarDict::StarDict() = default;
 StarDict::~StarDict() = default;
 
 bool StarDict::prepare(const QString &directory, const QString &id, QString *error,
-                       const std::function<bool()> &cancelled)
+                       const std::function<bool()> &cancelled,
+                       const std::function<void(qint64, qint64)> &progress)
 {
     const auto prefix = QDir(directory).filePath(id);
     QFile ifo(prefix + ".ifo");
@@ -338,13 +343,22 @@ bool StarDict::prepare(const QString &directory, const QString &id, QString *err
     Body body;
     if (!body.open(prefix + ".dict.dz"))
         return fail(error, strings::get("dictionaries.invalid_dictzip_data"));
-    if (!index(prefix + ".idx", 8, body.length, words, error, cancelled, words))
-        return false;
     const quint32 synonyms = values.value("synwordcount", "0").toUInt(&valid);
-    if (!valid || (synonyms && !QFile::exists(prefix + ".syn")))
+    const bool hasSynonyms = QFile::exists(prefix + ".syn");
+    if (!valid || (synonyms && !hasSynonyms))
         return fail(error, strings::get("dictionaries.missing_stardict_inflection_index"));
-    if (QFile::exists(prefix + ".syn")
-        && !index(prefix + ".syn", 4, body.length, words, error, cancelled, synonyms))
+    const qint64 total = qint64(words) + synonyms;
+    if (!index(prefix + ".idx", 8, body.length, words, error, cancelled, words, [&](quint32 count) {
+            if (progress)
+                progress(count, total);
+        }))
+        return false;
+    if (hasSynonyms
+        && !index(prefix + ".syn", 4, body.length, words, error, cancelled, synonyms,
+                  [&](quint32 count) {
+                      if (progress)
+                          progress(qint64(words) + count, total);
+                  }))
         return false;
     return true;
 }
@@ -385,7 +399,7 @@ DictionaryResult StarDict::lookup(const QString &word)
     }
     result.received = true;
     result.dictionary = data->name;
-    result.dictionaryId = "downloaded:" + data->id;
+    result.dictionaryId = dictionaryIds::downloaded + data->id;
     result.source = data->source;
     auto number = find(*data->words, data->idx, word.toUtf8());
     if (number < 0 && data->synonyms) {
@@ -450,11 +464,8 @@ void FolderDictionaries::prepare(const QString &directory, const std::function<b
         QString error;
         if (!StarDict::prepare(info.path(), info.completeBaseName(), &error, cancelled))
             continue;
-        QSaveFile ready(marker);
-        if (ready.open(QIODevice::WriteOnly)) {
-            ready.write(fingerprint);
-            ready.commit();
-        }
+        // Without the marker the folder is only prepared again next time.
+        storage::writeFileAtomically(marker, fingerprint, "dictionary-ready-write");
     }
 }
 
@@ -478,7 +489,7 @@ FolderDictionaries::FolderDictionaries(QString directory,
                 language = line.mid(5).trimmed();
         }
         const auto relative = QDir(this->directory).relativeFilePath(path.left(path.size() - 4));
-        entries.append({ "folder:" + relative,
+        entries.append({ dictionaryIds::folder + relative,
                          name.isEmpty() ? QFileInfo(path).completeBaseName() : name, language,
                          false });
     }
@@ -502,7 +513,8 @@ bool FolderDictionaries::select(const QString &book, const QString &id, QString 
         if (entry.id != id)
             continue;
         if (activeId != id) {
-            const QFileInfo file(QDir(directory).filePath(id.mid(7)));
+            const QFileInfo file(QDir(directory).filePath(
+                    dictionaryIds::withoutPrefix(id, dictionaryIds::folder)));
             auto dictionary = std::make_unique<StarDict>();
             if (!dictionary->open(file.path(), file.fileName(), error))
                 return false;
@@ -526,7 +538,7 @@ DictionaryResult FolderDictionaries::lookup(const QString &book, const QString &
     QString error;
     const auto available = choices();
     const auto id = selected.value(book, available.isEmpty() ? QString() : available.first().id);
-    if (fallback && !id.startsWith("folder:"))
+    if (fallback && !dictionaryIds::has(id, dictionaryIds::folder))
         return fallback->lookup(book, word);
     if (!select(book, id, &error)) {
         result.error = error;

@@ -3,6 +3,8 @@
 #include "ui/controls/icons.h"
 #include "ui/controls/options.h"
 #include "ui/controls/panels.h"
+#include "ui/controls/widget_traits.h"
+#include "ui/style/look.h"
 #include "ui/style/metrics.h"
 #include <QWidget>
 #include <functional>
@@ -24,17 +26,39 @@ class CaptionButton;
 class PageScrubber;
 } // namespace ui
 
+namespace reader {
+class ReturnButton final : public ui::Button
+{
+public:
+    ReturnButton(const QString &caption, QWidget *parent);
+    QSize sizeHint() const override;
+    void setArrowOnly(bool enabled);
+    void setDivider(bool visible);
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+
+private:
+    int labelStart(const QFont &captionFont) const;
+    const int glyph = ui::metrics::chrome::backIcon;
+    QRect arrowInk;
+    QLabel *title = nullptr;
+    bool arrowOnly = false, divider = false;
+};
+} // namespace reader
+
 struct ToolbarComposition
 {
     ui::Panel *panel = nullptr;
     QLayout *rows = nullptr;
-    QWidget *exitAction = nullptr;
+    reader::ReturnButton *exitAction = nullptr;
     QPushButton *settings = nullptr, *bookmarks = nullptr, *annotate = nullptr;
     QLabel *clock = nullptr, *session = nullptr;
     ui::BatteryIndicator *battery = nullptr;
     ui::BluetoothIndicator *bluetooth = nullptr;
     ui::WifiIndicator *wifi = nullptr;
     QPushButton *formattingWarning = nullptr;
+    QPushButton *memoryLimitWarning = nullptr;
     QPushButton *search = nullptr, *sync = nullptr;
 };
 // Search, Annotate and Bookmarks are tabs only in Zen mode.
@@ -50,16 +74,22 @@ enum class NavigationDestination {
     Bookmarks
 };
 
+class ChapterGraph;
+
 struct NavigationState
 {
-    QWidget *footer, *appearance, *stats, *chapters;
+    QWidget *footer, *appearance;
+    // Stats is built when it first opens, so it can be null. Chapters is the
+    // open view, or while none is open the widget that the bar stacks under.
+    ChapterGraph *stats;
+    QWidget *chapters;
     bool chaptersOpen, visible, enabled, lightAvailable;
     int active;
     QString returnLabel;
     QVector<QWidget *> topActions;
     // The Settings panel, or null before Settings first opens.
     QWidget *settings, *light;
-    QString returnNote;
+    QString returnNote, compactReturnLabel, returnChapter;
     bool scrubberVisible = true;
     int defaultView = -1;
     bool hideTabLabels = false;
@@ -86,9 +116,11 @@ struct NavigationState
 
 namespace kobalt::reader {
 class MenuProgressStrip;
+class ZenFrame;
+class ZenViewBase;
 
 // Navigation owns its tabs; reader panels retain their existing controls and actions.
-class BottomNavigation : public ui::Panel
+class BottomNavigation : public ui::Panel, public ui::WidgetTraits
 {
 public:
     explicit BottomNavigation(QWidget *parent);
@@ -98,7 +130,8 @@ public:
     void setPanelOpen(bool open);
     void setProgressAttached(bool attached);
     void setTextFace(const QString &face);
-    void setReturnLabel(const QString &label, const QString &note);
+    void setReturnLabel(const QString &label, const QString &note, bool besideTabs = false,
+                        const QString &compactLabel = {}, const QString &chapter = {});
     void setLightTab(bool shown);
     void setDefaultView(int destination, bool navigateEnabled = true, bool statsEnabled = true);
     void setLabelsHidden(bool hidden);
@@ -128,13 +161,15 @@ private:
     bool panelOpen = false;
     bool progressAttached = false;
     bool labelsHidden = false;
-    bool zen = false, zenAttached = false;
+    bool zen = false;
     bool zenAnnotating = false, zenBookmarksOpen = false, zenAnnotateAvailable = true,
          zenBookmarksAvailable = true;
     QVector<QPushButton *> tabs;
+    QBoxLayout *rows;
     QBoxLayout *tabLayout = nullptr;
-    QWidget *zenFrame = nullptr;
+    ZenFrame *zenFrame = nullptr;
     ui::CaptionButton *returnButton;
+    ui::CellButton *stay;
     QWidget *returnRow;
 };
 
@@ -201,6 +236,10 @@ public:
 
     bool isVisible() const { return bar->isVisible(); }
 
+    // The tab bar. It stacks directly under Contents, which holds the font
+    // picker, so that opening or closing the picker leaves it in place.
+    QWidget *bottomBar() const { return bar; }
+
     int contentBottom(QSize size) const
     {
         return size.height() - safeBottom - BottomNavigation::barHeight();
@@ -209,11 +248,20 @@ public:
     bool contains(QPoint global) const;
 
 private:
-    void placeToolbar(QSize size, const QVector<QWidget *> &actions);
+    void buildZenToolbar();
+    void resetZenToolbar();
+    void placeZenBar(QSize size, int height, bool zenView);
+    void placeStandardToolbar(QSize size, const QVector<QWidget *> &actions);
     void placeZenToolbar(QSize size, const QVector<QWidget *> &actions,
                          const NavigationState &state);
+
+    // A radio's status icon shows while the radio is on, except while
+    // Settings is open: its heading shows both radios.
+    bool radioShown(bool on) const { return on && !settingsOpen; }
+
     ui::PageScrubber *scrubber = nullptr;
     bool statusVisible = true;
+    bool settingsOpen = false;
     bool zenTop = false, zenStatsShown = false;
     QLabel *zenMark;
     QPushButton *zenStatsButton;
@@ -223,24 +271,28 @@ private:
     BottomNavigation *bar;
     ui::Panel *toolbar;
     QLayout *toolbarRows;
-    QWidget *exitAction, *rules, *settings, *bookmarks, *annotate, *upperEdge, *lowerEdge;
+    ReturnButton *exitAction;
+    QWidget *rules, *settings, *bookmarks, *annotate, *upperEdge, *lowerEdge;
     MenuProgressStrip *progressStrip;
     // Paper beside Zen mode's bottom group while Chapters or Bookmarks fills
     // the screen above it.
-    QWidget *zenViewBase;
+    ZenViewBase *zenViewBase;
     QLabel *clock, *session;
     ui::BatteryIndicator *battery;
     ui::BluetoothIndicator *bluetooth;
     ui::WifiIndicator *wifi;
     QPushButton *formattingWarning;
+    QPushButton *memoryLimitWarning;
     QPushButton *search, *sync;
-    QString searchStyle, syncStyle;
+    ui::Look searchLook, syncLook;
     ui::ButtonPaintMode syncPaint = ui::ButtonPaintMode::Native;
     ui::ButtonPaintMode searchPaint = ui::ButtonPaintMode::Native;
-    QString sessionStyle, settingsStyle, bookmarksStyle, annotateStyle, formattingWarningStyle;
+    ui::Look sessionLook, settingsLook, bookmarksLook, annotateLook, formattingWarningLook,
+            memoryLimitWarningLook;
     ui::ButtonPaintMode annotatePaint = ui::ButtonPaintMode::Native;
     ui::ButtonPaintMode settingsPaint = ui::ButtonPaintMode::Native,
                         bookmarksPaint = ui::ButtonPaintMode::Native,
-                        formattingWarningPaint = ui::ButtonPaintMode::Native;
+                        formattingWarningPaint = ui::ButtonPaintMode::Native,
+                        memoryLimitWarningPaint = ui::ButtonPaintMode::Native;
 };
 } // namespace kobalt::reader

@@ -1,6 +1,6 @@
 # Opening books
 
-On Kobo, the first reading page after opening a book gets a full-screen refresh to clear the loading cover. This also applies when resuming at a saved page.
+On Kobo, Kobalt requests a full-screen refresh for the first reading page, including a saved page. Kobalt paints the page behind the loading screen before dismissing it. This lets the page use the refresh without leaving a second refresh pending for a footer update.
 
 - The default build opens unencrypted local EPUBs selected through Nickel, regardless of their folder.
   - This includes onboard and SD storage, hidden folders, Kobo's built-in Dropbox and Google Drive downloads, and folders used by third-party sync services.
@@ -22,6 +22,7 @@ On Kobo, the first reading page after opening a book gets a full-screen refresh 
   - Each resource stream closes before its read finishes, and closing or exporting a book drains the worker before releasing the publication.
 
 - Resource reads reuse one archive directory index per publication instead of scanning the ZIP directory for each chapter or image. The index retains at most 4 MiB of directory bytes and 4,096 entry offsets. It holds no resource bytes or open files. Changed file metadata invalidates it. Each resource still checks its local header and CRC.
+- A resource that is read again must be the resource that was read before. The reader compares its CRC-32 and size with the first read, and stops the session when they differ. For a resource read from the archive, the CRC-32 is the one in the archive directory, which that read already checks. Other sources compute it from the bytes.
 
 - The source cache loads resources in 64 KiB blocks.
   - After a successful load, it compacts the last partial block to the size of its content when the temporary copy fits within the existing 32 MiB budget. Compaction does not evict other resources.
@@ -34,14 +35,16 @@ On Kobo, the first reading page after opening a book gets a full-screen refresh 
   - Protected content, source access failures and books the engine cannot load still offer fallback to Nickel. A store purchase keeps its existing book identity and uses the same progress, completion and sync integration as before.
   - Direct loading does not turn it into a sideloaded book.
 
-- On Kobo, Kobalt first paints its logo and wordmark as one centered group. It draws the symbol and letter outlines directly, without image storage, fonts or child controls. Font setup, the session marker write and live loading controls follow that first paint. The live controls replace the logo splash in the same window.
+- In Nickel on Kobo and Tolino, the first frame shows the cover or logo together with the caption, progress bar and status. Kobalt checks the book and writes the session marker after that paint. A book already prepared in memory opens with only the centered logo. The loading screen appears if reopening takes longer than 600 ms.
 
-- While a book opens, Kobalt shows its logo until the cover is ready, then shows the cover above the loading caption, progress bar and status line.
-  - Select Do not show book cover while opening in Settings > System to keep the Kobalt logo instead, also when reopening or handing a book to the built-in reader. Progress and status messages stay visible in either mode.
-  - The fixed cover area and controls form one centered group. Covers keep their proportions and stay centered in that area. A sharper cover can replace a thumbnail without moving the controls. Identical displayed cover pixels do not repaint.
-  - While opening a book, Kobalt tries the full-screen cover from Nickel’s cache first. If no cover can be read, Kobalt keeps its logo. The status line starts with “Preparing your book”.
+- The loading screen normally shows a small cover when one is available. Otherwise it shows the Kobalt logo. The caption, progress bar and status line keep the same positions.
+  - On Kobo 4.x, Tolino 5.x and both brands on 6.x, Kobalt looks for a single visible Nickel tile that matches the book and its image. It uses the decoded image at its original dimensions. My Books can draw a list without those tiles. If there is no match, Kobalt tries only Nickel’s small grid thumbnail, then shows the logo. It skips both lookups for a book already prepared in memory.
+  - In the standalone Library, Kobalt uses the shelf thumbnail, up to 240 × 360 pixels. Kobalt shares the decoded image when available. Otherwise it can read the stored Library thumbnail. Outside Kobo and Tolino, if the thumbnail is missing, the engine can supply the cover as it opens the book. This also applies when PocketBook Home opens a book without indexing it in the Library.
+  - To use the logo for every book, select Do not show book cover while opening in Settings > User Interface > Nitpicks.
+  - The progress bar moves in three steps, because each change costs an e-ink refresh: the text is read, the pages are laid out, and the reader is built. A book that takes longer than two seconds also fills the current step in a few parts. The full bar shows before the page replaces it.
+  - The status line starts with “Preparing your book”.
   - Confirmed reuse of a retained book or a parsed-book cache changes it to “Reopening your book”. After four seconds, either path shows “This may take a while”. The delay does not restart when reuse is confirmed.
-  - The status line keeps the same space throughout opening.
+  - Standalone reuses the shelf image for the last-book record when possible. Otherwise the engine prepares a thumbnail for that record. Opening a book from Nickel in integrated mode skips this step. Sleep screens still use the selected sleep settings.
 
 - Kobalt warns only when the displayed page paints text or an image with unsupported writing-mode formatting.
   - A warning icon appears beside Bookmarks in the reading menu. Tap it to see the notice. The icon clears on supported pages, including pages in the same chapter. Both displayed columns and visible in-page footnotes contribute to the warning.
@@ -51,7 +54,9 @@ On Kobo, the first reading page after opening a book gets a full-screen refresh 
 
 - The `page-formatting-warning` log identifies the displayed page and its canonical source position. Retained and parsed-cache reopenings derive the warning from the newly displayed image, rather than keeping a warning for the whole book.
 
-- Nickel's Reading Settings has a Kobalt section with Open books in Kobalt. It is on after installation. Turning it off sends later openings to Nickel's reader and keeps Kobalt installed. Long-press a book to open it once with the other reader, without changing the setting.
+- Nickel's More > Settings shows Manage Kobalt in place of About <device>, which shows Kobo's regulatory eLabel. It opens a screen of the same name in Nickel's own settings dialog. System integration holds Open books in Kobalt, and Standalone Mode has its own section, with a table of what the mode changes: whether My Books can open books in Kobalt, and whether My Books and Activity show Kobalt's progress and reading time. About Kobalt shows the version, the build number with its commit, and the Qt version. Back returns to the Settings list.
+- Open books in Kobalt is on after installation. Turning it off sends later openings to Nickel's reader and keeps Kobalt installed. Long-press a book to open it once with the other reader, without changing the setting.
+- On firmware 6, Nickel prepares pages of its books in the background for its own reader. Kobalt stops this work while it is installed, also when Open books in Kobalt is off and in [Standalone Mode](library.md#kobo-standalone-mode).
 
 - Kobalt supports horizontal Chinese, Japanese and Korean text and Japanese vertical text declared with `writing-mode: vertical-rl`.
   - The `-epub-` and `-webkit-` forms are also supported. A book can alternate vertical and horizontal chapters. Blocks that change writing direction within a chapter start on separate pages.
@@ -59,7 +64,7 @@ On Kobo, the first reading page after opening a book gets a full-screen refresh 
   - Language alone never selects vertical writing. Use a font with vertical glyphs, such as the bundled Noto Serif CJK.
 
 - If Kobalt cannot load an EPUB, it keeps the full-screen Kobalt view and shows a confirmation card titled “Couldn't open this book”. Choose “Try built-in reader” to let the device try the original opening request, or “Go back” to cancel.
-- Kobalt checks authorization again before continuing. A book with explicit protection metadata keeps the normal cover and progress-bar positions.
+- Kobalt checks authorization again before continuing. A book with explicit protection metadata keeps the normal cover or logo and progress bar positions.
 - The completed bar names the device, for example “Letting Kobo handle this book.” A redirect arrow appears above it and “This book is protected” below. Kobalt continues automatically after three seconds. For a remembered route, the line below names the built-in reader, for example “This book uses Kobo's reader.”
 - During handoff, a temporary copy of the splash covers the library while the native opener runs. The modal Kobalt window closes first, so native messages remain visible. The copy is removed when the native opener returns.
 - Protected routes and accepted “Try built-in reader” choices after a completed content rejection are remembered in memory until Nickel restarts. Authorization, resource-transfer and saved-position failures are not remembered.
@@ -90,12 +95,14 @@ On Kobo, the first reading page after opening a book gets a full-screen refresh 
 
 - Closing a book keeps its parsed document in memory. Reopening the same unchanged book is faster, but still goes through Nickel's opening and authorization checks. Opening another book, USB, account changes and restart discard the kept document.
 
+- In integrated mode Kobalt prepares its reader controls when Nickel and the verified assets are ready. In Standalone Mode the Library prepares them. A cold book launch from PocketBook Home or Android Open With prepares the controls during the loading screen, after its first paint. Preparation also applies the reader theme. The reader keeps those colors when the book uses the same theme. During the loading screen, the reader attaches the panels and binds them to the book before showing the first page. When returning to the Library or Nickel, Kobalt prepares replacements for panels that were destroyed with the book.
+
 - After Nickel starts, Kobalt prepares the last book on the engine worker while Home is visible.
   - It prepares only plain EPUBs still on the device. The worker can restore the parsed book from disk. A tap during preparation cancels it. Once preparation finishes, Kobalt keeps the parsed document in memory, as it does after a normal close.
-  - Tapping the book shows the loading logo first. Kobalt checks authorization, opens a fresh source through Nickel and reads the current progress and settings before it builds the reader window.
-  - For a matching book, the loading controls and cover appear if opening takes longer than 600 ms. The `book-preload-start`, `book-preload-end` and `book-preload-cancelled` events record the background preparation.
+  - Tapping a book that Kobalt has already prepared shows the logo and skips the cover lookup. This also applies when reopening the book kept after a normal close. Kobalt checks authorization, opens a fresh source through Nickel and reads the current progress and settings before it builds the reader window.
+  - For a matching book, the loading controls appear if opening takes longer than 600 ms. The `book-preload-start`, `book-preload-end` and `book-preload-cancelled` events record the background preparation.
 
-- On Kobo, closing a book also saves its parsed document and its pages in `.adds/kobalt/.cache/`.
+- On Kobo in integrated mode, closing a book saves its parsed document and pages in `.adds/kobalt/userdata/.cache/` when using Hybrid or Accurate mode.
   - A later opening of the same unchanged book restores them instead of parsing and laying out the book again, also after a restart. Different typography or screen size reuses the parsed document and lays out only the pages.
   - Kobalt still reads one chapter file through Nickel before it opens a cached book, so authorization is checked as for any other opening. A changed book file or an incompatible parsed-book format opens without the old cache entry.
   - Release versions alone do not invalidate the cache. A compatible rendering-policy change keeps the parsed document and rebuilds styles and pagination. After a successful cache save, Kobalt removes older cache entries for the same book. Entries for other books remain available.

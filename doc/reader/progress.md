@@ -15,8 +15,9 @@ Kobo lock screens use the percentage shown in Stats.
   - It writes the position and progress to Nickel before sleep, before USB export, at power-off and when the book closes. A busy database or an unresolved change to Nickel progress keeps the local position without overwriting Nickel. See [When Kobalt writes](../sync-data.md#when-kobalt-writes).
 
 - The first opening imports Nickel's saved position.
-  - On later openings, a newer Nickel position wins over the local one. When importing a Nickel position, Kobalt opens the start of the chapter if the exact passage is missing, or the start of the book if the chapter is missing.
-  - It logs a `native-position-fallback` event with the chapter file. A downloaded book with no position yet opens at the start. Nickel stores `#` for such a book, for example when a store server sends a reading state without a location.
+  - On later openings, a newer Nickel position wins if Kobalt can find the exact passage. This includes Kobo Stack point CFIs that match the EPUB. On firmware 6, closing at the imported passage keeps the synced bookmark and percentage. After movement, Kobalt writes a new chapter path and CFI only if the CFI resolves to the same passage in the EPUB. If it cannot map the passage, the exact new position stays in the Kobalt profile.
+  - If the import fails, Kobalt keeps Nickel's saved bookmark and retries the import on the next opening. It logs a `native-position-fallback` event and resumes the local position if it still resolves. Otherwise, it opens at the start of the bookmarked chapter or the book.
+  - A downloaded book with no position yet opens at the start. Nickel stores `#` for such a book, for example when a store server sends a reading state without a location.
   - If Kobalt tries to restore its own saved position and the passage no longer resolves, opening fails.
 
 - Kobalt recognizes a changed book by the file size and the ZIP directory, which holds the checksum of every file in the book. When the book changes, for example after an update from the store, Kobalt discards its saved position and typography for that book and imports Nickel's position.
@@ -29,12 +30,12 @@ Kobo lock screens use the percentage shown in Stats.
   - The native bookmark writer keeps the reading status, position, page counts, fractional progress and sync metadata consistent. Page counts describe Kobalt's current layout; the built-in reader recalculates them when it opens the book.
   - Both records must verify before Kobalt reports a successful native save. Tolino's Kobo reading-session statistics remain disabled.
 
-- On firmware 5 and 6, Nickel stores a chapter path, an element ID and a text offset, so a supported position round trip is exact.
+- For ordinary Nickel bookmarks on firmware 5 and 6, Nickel stores a chapter path, an element ID and a text offset, so a supported position round trip is exact.
 - On firmware 4, Nickel stores only a chapter path and an element ID. Kobalt gives Nickel the element that contains the position and keeps the exact offset locally.
 - For a unique text anchor, Kobalt also maps collapsed XML whitespace when the complete normalized source text matches the engine text. Source offsets remain UTF-16 offsets; export chooses the last source boundary when several boundaries collapse to the same engine position.
-- In a KEPUB, if a page starts outside a `kobo` span, the text still cannot be matched or the span ID is duplicated, Kobalt saves the start of the current chapter to Nickel and keeps the exact position locally.
+- For ordinary Nickel bookmarks in a KEPUB, if a page starts outside a `kobo` span, the text still cannot be matched or the span ID is duplicated, Kobalt saves the start of the current chapter to Nickel and keeps the exact position locally.
 - A plain EPUB gets Nickel's element path form instead, as described below, and the chapter start only when that element's text differs. This lets Nickel update the current book, sleep cover and percentage without saving an invalid text offset.
-- Element-only positions, including empty anchors before chapter artwork and image-only spans, save the checked chapter start without moving the exact local position. Duplicate IDs in plain EPUB use a checked element path instead of the ambiguous ID. Ambiguous chapter paths and resource read failures still prevent native position writeback.
+- For ordinary Nickel bookmarks, element-only positions, including empty anchors before chapter artwork and image-only spans, save the checked chapter start without moving the exact local position. Duplicate IDs in plain EPUB use a checked element path instead of the ambiguous ID. Ambiguous chapter paths and resource read failures still prevent native position writeback.
 
 - Kobalt writes Nickel's progress under Nickel's own database lock, through Nickel's own functions, and reads the result back on a separate connection. [Sync data](../sync-data.md) lists every field Kobalt writes, the Nickel functions it uses, and what Nickel then uploads.
   - Along with the position and percentage, it writes the progress through the current chapter as Nickel's reader does: the pages of the chapter before the current page, divided by the chapter's pages.
@@ -54,6 +55,7 @@ Kobo lock screens use the percentage shown in Stats.
 
 - If Kobo is syncing when you select Exit Kobalt, the menu closes and Kobalt waits for sync to finish.
   - Wait for sync to complete confirms the wait. Dismiss the dialog to cancel the exit and keep reading. Exit without sending progress saves your place in Kobalt and closes the book. Kobo keeps its own position.
+  - A book that Kobo does not track, such as a book from the Library in [Standalone Mode](library.md#kobo-standalone-mode), does not wait for Kobo's sync. Kobo's sync cannot change its position.
   - If you wait, Kobalt checks for a changed Kobo position before it closes.
 
 - On exit, Kobalt asks whether to mark the book finished when the zero-based page index is at least 90% of the total page count.
@@ -80,7 +82,7 @@ Kobo lock screens use the percentage shown in Stats.
 
 - Without manual or publisher-declared boundaries, Stats shows figures for the whole volume.
   - When either boundary is set, Stats uses the saved scope (Main text by default) and shows a books icon. Tap the books icon beside chart zoom to choose **Book stats for**.
-  - The Book cell updates its pages left, percentage, estimated time left and word total when you select a scope. **Main text** counts the active range, including its last chapter. **Whole volume** counts all the text in the publication.
+  - The Book cell updates its pages left, percentage, estimated time left and word total when you select a scope. **Main text** counts the active range, including its last chapter. Its time estimate uses the remaining words in that range. **Whole volume** counts all the text in the publication.
   - The choice applies across books. Both show a total for the selected range, including words already read.
 
 - Stats uses the same word counter on Kobo, Android and the desktop testing app.
@@ -88,7 +90,7 @@ Kobo lock screens use the percentage shown in Stats.
     - Forward and backward turns count when the new page reaches the screen. The time and turns use the same session boundary as the reading menu.
   - Letter and number runs form words across inline markup. One internal apostrophe or hyphen joins a run. Combining marks and format characters do not split it. Han and kana letters count individually; Thai and other scripts have no dictionary segmentation.
   - The total includes visible text before chapter headings and in non-linear spine sections. It excludes hidden elements, SVG text and ruby annotations.
-  - Chapter intervals follow the EPUB's table of contents. Duplicate destinations keep separate entries, with the interval assigned to the last duplicate. A word crossing a chapter anchor belongs to the interval where it began.
+  - Chapter intervals follow the EPUB's table of contents. Duplicate destinations keep separate entries, with the interval assigned to the last duplicate. A word crossing a chapter anchor belongs to the interval where it began. In full layout, time estimates skip contents entries that point to a missing file.
   - Kobalt counts once before showing the first reader page and saves completed counts with the parsed document. Page turns, reflow and a compatible cached opening reuse them. If counting fails, the word total stays hidden and the chart uses chapter lengths in pages.
   - The chart uses the longest chapter as one linear scale for the whole book.
     - Long chapters keep their proportions across graph pages. Very short chapters keep a minimum visible height of 20 pixels at 300 PPI, scaled to the screen density. The minimum shrinks only when the available chart height is smaller.
@@ -111,7 +113,7 @@ Kobo lock screens use the percentage shown in Stats.
 ## Reading history
 
 - Android, desktop and Kobo save reading intervals in Kobalt’s profile database.
-  - Kobo also keeps reporting sessions to Nickel. Opening a usable reading page starts an interval. Backgrounding the app, hiding the reader or closing a book ends it. Returning starts another interval. Foreground menus remain part of reading time.
+  - Kobo also keeps reporting sessions to Nickel. Opening a usable reading page starts an interval. Backgrounding the app, hiding the reader or closing a book ends it. Returning starts another interval. With Ignore inactive reading time enabled (the default), Kobalt excludes time in the reading menu and Settings, including standby with a menu open. Returning to the page resumes the same local counter. Nickel keeps its usual session timing on Kobo.
   - Reading without a page turn still counts. Intervals stay in memory and save in the background with the routine activity batch.
   - The batch runs on the first activity five minutes after the last successful save, or one minute after it at 5% battery or less while not charging. Opening Activity saves at once. Pausing and sleep also save the interval.
   - Closing waits for the final interval to be saved. After an interrupted run, history keeps only the last saved duration and excludes time while the app was closed. See [Database and recovery](../storage/database.md#reading-sessions) for the fields and migration rules.
@@ -136,7 +138,7 @@ Activity shows the reading history.
 Activity's four sections are cells in the top bar, beside the close cell.
 
 - Overview shows today's time, sessions and books, the current and best streak, this week's time per day and totals since the first reading day: hours, finished books, sessions, reading days, saved words and books read.
-- Calendar shows a month with each day's reading time, the current and longest streak and the month's total. The month, year and Less to More legend use shades of the active color scheme on color displays when the build enables calendar colors. Otherwise, they use grayscale. The arrows go back to the first month with reading. In portrait, the yearly grid grows to use the available width while leaving room for the month's dates and reading times. A narrow day writes its time short, such as "45m".
+- Calendar shows a month with each day's reading time, the current and longest streak and the month's total. On color displays, the month, year and Less to More legend use Accent Color from Theming. Color Variety uses the Calendar icon's color. Monochrome displays, the Monochrome choice and builds with calendar colors disabled use grayscale shading. The arrows go back to the first month with reading. In portrait, the yearly grid grows to use the available width while leaving room for the month's dates and reading times. A narrow day writes its time short, such as "45m".
 - Books lists each month's books with their covers, reading time, sessions and saved progress. Opening or reopening a book moves it to the top of that month's list, even before it counts as a session. Tap a book to open its page.
 - Records shows the reading time by hour of the day, the longest session, the day with the most reading and the longest streak.
   - Below them are milestones: for each kind, the last one reached and the next. All milestones opens every milestone, grouped by kind, with a line under each kind that says where the reader stands and how far the next milestone is.
@@ -145,7 +147,8 @@ Activity's four sections are cells in the top bar, beside the close cell.
 - Milestones count finished books, hours read, the longest streak and reading days. Each kind has its own shape: a book, a circle, a hexagon and a rounded square. A reached milestone is filled and one ahead is dashed. Each shows the progress towards it, such as 31 / 60.
 
 - A book's page shows its reading time, sessions and either the time left or the last day it was read, then its sessions.
-  - The open book also shows how far each session went and its progress over time, with a dashed line to the end at the book's reading time per day over the last two weeks.
+  - The open book also shows how far each session went and its progress over time. A finish date appears after two completed reading days or at 10% progress if Kobalt has recorded reading time for the book. The progress chart shows the estimate as a dashed line. While the date needs more reading, the chart asks you to read more and the page can still show the estimated reading time left.
+  - The date uses up to the last three completed dates you read the book. Recent reading days count more, and the gaps between them affect the date. One unusually long day has a limited effect on the expected pace. At 10% progress on the first day, today's reading time can provide the first estimate.
   - The session ranges and chart use the saved positions as percentages of the whole volume in the current layout. The heading shows the open book’s main-text percentage, or 100% after you mark it finished.
   - With a main-text boundary, the chart and heading can show different percentages for the same page. Changing the Stats scope leaves both Activity figures unchanged.
   - Other books show their reading time per day on a scale of minutes or hours instead, because Kobalt does not save their percentages per session.

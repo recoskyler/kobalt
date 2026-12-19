@@ -1,5 +1,5 @@
 #pragma once
-#include "reading/chapter.h"
+#include "model/chapter.h"
 #include <QString>
 
 namespace kobalt {
@@ -12,6 +12,9 @@ struct PositionCodec
     QString (*decode)(const Engine &, const QString &, QString *) = nullptr;
     QString (*encode)(const Engine &, QString *) = nullptr;
     QString (*chapterStart)(const QString &) = nullptr;
+
+    // The local chapter anchor for loading an exact passage outside the current slice.
+    QString (*chapterAnchor)(const Engine &, const QString &) = nullptr;
 
     explicit operator bool() const { return decode && encode && chapterStart; }
 };

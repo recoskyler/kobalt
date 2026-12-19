@@ -1,11 +1,11 @@
 #include "about_screen.h"
 #include "app/about/about_page.h"
-#include "app/reader/settings/acknowledgments.h"
+#include "app/about/acknowledgments.h"
 #include "ui/controls/buttons.h"
 #include "ui/controls/paging.h"
 #include "ui/controls/text.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "support/strings.h"
 #include <QLayout>
 #include <QPainter>
@@ -13,8 +13,6 @@
 namespace kobalt::library {
 namespace chrome = ui::metrics::chrome;
 namespace metrics = ui::metrics;
-namespace styles = ui::styles;
-using ui::readerStyle;
 
 namespace {
 // Center the title's visible ink on the Back cell, as the navigation labels do.
@@ -45,7 +43,7 @@ AboutScreen::AboutScreen(QWidget *parent, CheckForUpdate check, UpdateChannelPre
     title = new AboutTitle(strings::get("library.about"), this);
     title->setObjectName("libraryAboutTitle");
     title->setTextFormat(Qt::PlainText);
-    readerStyle(title, styles::brand(chrome::titleText) + "background:transparent;");
+    ui::setTreeLook(title, ui::looks::brand(chrome::titleText).transparent());
     viewport = new QWidget(this);
     std::function<void()> manage;
     if (check) {
@@ -66,19 +64,14 @@ AboutScreen::AboutScreen(QWidget *parent, CheckForUpdate check, UpdateChannelPre
     content = new AboutPage(viewport, std::move(manage));
     pager = new ui::PagerBar(this, "libraryAbout");
     connect(back, &QPushButton::clicked, this, &QWidget::hide);
-    connect(pager->previous, &QPushButton::clicked, this, [this] {
-        page = pager->turnTarget(-1);
-        arrange();
-    });
-    connect(pager->next, &QPushButton::clicked, this, [this] {
-        page = pager->turnTarget(1);
+    pager->onTurn(this, [this](int direction) {
+        page = pager->turnTarget(direction);
         arrange();
     });
     credits = new Acknowledgments(this);
     credits->finished = [this] { credits->hide(); };
     credits->hide();
-    connect(content->acknowledgmentsButton, &QPushButton::clicked, this,
-            [this] { credits->open(); });
+    content->onAcknowledgments(this, [this] { credits->open(); });
     hide();
 }
 

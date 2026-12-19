@@ -1,8 +1,8 @@
 #pragma once
-#include "reading/appearance_settings.h"
+#include "settings/typography.h"
 #include "publication/location.h"
 #include "publication/opening_result.h"
-#include "reading/chapter.h"
+#include "model/chapter.h"
 #include "assets/font_catalog.h"
 #include <QByteArray>
 #include <QImage>
@@ -17,7 +17,7 @@
 #include "engine/links.h"
 #include "engine/types.h"
 #include "engine/word_counts.h"
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -28,6 +28,7 @@
 #include <tuple>
 
 class ldomXPointerEx;
+class ldomXRange;
 struct ldomNode;
 
 namespace kobalt {
@@ -38,6 +39,7 @@ class NickelPositionCodec;
 struct NativePositionCache;
 } // namespace nickel
 
+struct EpubCfiCache;
 struct ReaderSource;
 struct PageEstimateLayout;
 class PageMap;
@@ -100,12 +102,13 @@ public:
     // properties, so reflow and cached reopening do not scan text again.
     DocumentWordCounts wordCounts(std::function<bool()> current = {}) override;
 
-    qint64 wordsInMainText(const QString &first, const QString &after,
-                           const std::function<bool()> &current) override;
+    WordRange mainWordRange(const QString &first, const QString &after,
+                            const std::function<bool()> &current) override;
 
     qint64 totalWords() const override { return totalWords_; }
 
     QString resourceError() const override;
+    bool resourcesCancelled() const override;
     QJsonObject resourceStats() const override;
     bool openPreview(Engine &source, QSize size, QString *error,
                      const appearance::Patch &fontEdit = {}) override;
@@ -117,6 +120,9 @@ public:
     OpeningResult restoreSavedPosition(const QString &position) override;
     QString platformPosition(const PositionCodec &codec, QString *error) const override;
     bool goToPlatform(const PositionCodec &codec, const QString &location, QString *error) override;
+    // Resolve a point CFI against the original EPUB and the loaded engine document.
+    QString currentEpubCfi(const QString &path = {}) const;
+    QString epubCfiAnchor(const QString &cfi, const QString &expectedPath, bool chapterOnly) const;
     // With a codec, an unknown anchor opens its chapter and an unknown chapter
     // opens the book. Without one, leave the position unchanged and report
     // Unavailable. *error explains why the exact position was not used.
@@ -168,7 +174,8 @@ public:
                               std::function<bool()> current = {}) override;
     QVector<PageLink> pageLinks() override;
     LinkDetails linkDetails(const QString &source, bool preview = true,
-                            const std::function<bool()> &current = {}) override;
+                            const std::function<bool()> &current = {},
+                            bool noteOnly = false) override;
     SearchBatch searchPage(const QString &query, int page) override;
     // Worker-only, incremental preparation. The cache belongs to this layout.
     bool prepareSearch() override;
@@ -257,6 +264,13 @@ public:
 
     bool fullDocumentFailed() const override { return !fullFailed_.isEmpty(); }
 
+    bool fullDocumentMemoryLimited() const override
+    {
+        return !fullFailed_.isEmpty() && fullMemoryLimited_;
+    }
+
+    bool wholeBookCached() override;
+
     bool continuesAfter() const override
     {
         return windowFirst_ >= 0
@@ -312,6 +326,10 @@ public:
     bool loadNextImage() override;
     // The idle book keeps its active layout, not images or an alternate layout.
     void releaseImages() override;
+    void keepImagesAt(const QStringList &positions) override;
+    // The resource names of the images on these screens of this document, as
+    // pagesOf() numbers them: every column of a two-column screen.
+    QSet<QString> imagesOnPages(const QVector<int> &pages);
     void releaseRetired() override;
 
     // Compares the cached images of two pages ahead of a turn between them.
@@ -392,18 +410,17 @@ private:
     // Sets the current and next entries of `links` around `position`.
     ChapterSelection chapterAround(const QVector<ChapterLink> &links,
                                    const QString &position) const;
-    int chapterEndPage(const ChapterLink &next) const;
+    int chapterEndPage(const QVector<ChapterLink> &links, int next) const;
     ChapterSelection chapterSelectionAt(const QVector<ChapterLink> &links, const QString &position,
                                         int page) const;
     ChapterProgress chapterProgressAt(const QString &position, int page) const;
-    struct OffPageLink;
-    LinkDetails inspectLink(const QString &source, bool preview,
-                            const std::function<bool()> &current, OffPageLink *offPage);
+    QString linkDestination(ldomNode *target);
     void markKoboLinkDecorations();
     enum class PageNoteLayout { Chapters, WholeBook, Interrupted };
     PageNoteLayout pageNoteLayout();
     void markPageNotes();
     EngineFontInputs fonts_;
+    mutable std::shared_ptr<EpubCfiCache> epubCfi_;
     friend class nickel::NickelPositionCodec;
     // The chapter files that NickelPositionCodec parsed last, released with
     // this document.
@@ -458,6 +475,7 @@ private:
     bool validSelectionEndpoint(const QString &anchor);
     QPair<QString, QString> visibleEndpoints(const QString &start, const QString &end,
                                              bool validate = true);
+    void appendRangeRects(ldomXRange &range, bool includeImages, QVector<QRect> &result);
     std::shared_ptr<SourceIndex> sourceRanges(const QVector<QPair<QString, QString>> &ranges) const;
     QPair<int, qint64> sourceIndexUsage() const;
     int columns_ = 1, columnSpacing_ = readingPixels(60), columnSpacingPercent_ = 0;
@@ -490,6 +508,13 @@ private:
     // How many times more extra text the layout takes, after a search that
     // found no clean end, and whether the last search found one.
     int sliceExtra_ = 0;
+    // Where the first line of the slice's first page starts below the top
+    // of that page in the layout that cut the slice before it, or -1. The
+    // same for the page that starts the next slice. Whether the slice
+    // keeps the margin above its first block at the top of its first page:
+    // see layoutSlice().
+    int sliceTop_ = -1, sliceEndTop_ = -1;
+    bool sliceKeepsMargin_ = true;
     bool sliceCut_ = true;
     bool sliceLookAheadHidden_ = false;
     // The characters that are laid out from the start of the slice.
@@ -501,7 +526,7 @@ private:
     // not repeat the shorter layouts that failed to find a break.
     struct SliceStart
     {
-        int first = 0, forcedEnd = 0, extra = 0;
+        int first = 0, forcedEnd = 0, extra = 0, top = -1;
     };
 
     QVector<SliceStart> sliceHistory_;
@@ -520,9 +545,19 @@ private:
     void cutSlice();
     // True when the page starts with the first text of a block.
     bool pageStartsBlock(int page, int *before) const;
+    // How far below the top of the page its first text starts, or -1.
+    int pageTextTop(int page) const;
+    static bool lastCharacterExtendsBelow(ldomXPointerEx text, int top);
     // True when something before `block` shows on the page: the last line
     // of the text before it, or a block without text.
     bool earlierContentOnPage(ldomNode *block, int page) const;
+    // True when the spine item of `node` is in the window. The fragment of a
+    // spine item outside the window has no layout, but it still has a
+    // rectangle at the end of the layout, which gives the last page.
+    bool inWindow(ldomNode *node) const;
+    // True when a contents entry can be ordered against a position: it has a
+    // page, or it is outside the window.
+    bool hasChapterPlace(const ChapterLink &link, const ldomXPointerEx &pointer) const;
 
     // True when the one spine item of the window is laid out in slices.
     bool slices() const
@@ -550,6 +585,13 @@ private:
     // the page it was built for. `fullFailed_` holds the page for which the
     // whole book did not open, so that it is not tried again.
     std::unique_ptr<EngineDocument> full_;
+    // The document of the whole book that was shown before a change of the
+    // page size alone, with the appearance it was laid out for. The next
+    // build lays out this document for the new page size and does not open
+    // the book again, so the document keeps the layout of the old page size
+    // as its alternate layout.
+    std::unique_ptr<EngineDocument> resized_;
+    QString resizedKey_;
     // Documents that this one replaced, until releaseRetired().
     std::vector<std::unique_ptr<EngineDocument>> retired_;
     // Gives `next`, another document of this book, what the page estimate,
@@ -559,8 +601,24 @@ private:
     // Keeps `old`, which this document replaced, for releaseRetired().
     void retire(std::unique_ptr<EngineDocument> old);
     QString fullKey_, fullFailed_;
+    bool fullMemoryLimited_ = false;
+    // The layout whose build ran out of memory once, and got another try
+    // after its decoded images were dropped.
+    QString memoryRetried_;
+    // Set while setChapterMode() applies an edit to the chapters because the
+    // whole book does not fit in memory.
+    bool wholeBookDeclined_ = false;
+    // Whether the last openSource() of this document finished. A failed or
+    // interrupted opening can leave a document without its markers.
+    bool opened_ = false;
+    // Whether the parsed-book cache has a file for this book and appearance.
+    bool hasParsedCopy() const;
     // The page for which the parsed-book cache had no usable document.
     QString fullUncached_;
+    // The appearance that wholeBookCached() last checked, and its answer.
+    // Saving the book clears it.
+    QString cachedCopyKey_;
+    bool cachedCopy_ = false;
     QSize fullSize_;
 
     // Documents of other units that stay in memory after
@@ -695,8 +753,9 @@ private:
     void findWholeBookStarts(const std::function<bool()> &current) const;
     // Continues from a saved page estimate when the book opens.
     void restorePageEstimate(const QJsonValue &saved);
-    // Lays out the slice that starts at `first` characters.
-    bool layoutSlice(int first, int forcedEnd = 0, int extra = 0);
+    // Lays out the slice that starts at `first` characters. `top` is
+    // where its first page starts its text in the layout that cut it, or -1.
+    bool layoutSlice(int first, int forcedEnd = 0, int extra = 0, int top = -1);
     // Lays out the slice that holds `position` when it is another one.
     bool showSliceOf(const QString &position);
     // Lays out the slice that holds the character `before` of the spine item,
@@ -752,7 +811,8 @@ private:
     QVector<ChapterLink> contents_, graph_;
     // Native chapter metadata is separate from a graph derived from the DOM.
     bool externalChapters_ = false;
-    qint64 totalWords_ = -1, rangeWords_ = -1;
+    qint64 totalWords_ = -1;
+    WordRange rangeWords_;
     QPair<QString, QString> countedRange_;
     using ChapterPositions = QVector<ldomXPointerEx>;
     QVector<ChapterLink> chapterPages(QVector<ChapterLink> links,
@@ -770,6 +830,15 @@ private:
         // Keep resolved DOM positions for this layout. Parsing indexed XPath
         // strings again walks sibling nodes in large single-file songbooks.
         std::shared_ptr<ChapterPositions> positions;
+        // Progress can start at a heading just before the publisher's link.
+        // Word counts still use the publisher's positions.
+        std::shared_ptr<ChapterPositions> openingPositions;
+
+        const ChapterPositions &progressPositions() const
+        {
+            return openingPositions ? *openingPositions : *positions;
+        }
+
         // Indexes into `links`, in source order. Equal positions keep list order.
         QVector<int> order;
         // A sole contents entry in each spine item, or -1 for ambiguous items.
@@ -784,14 +853,20 @@ private:
     // Changes whenever the pages change, including a layout that CREngine
     // redoes by itself.
     quint64 layoutSignature() const;
+    void prepareChapterIndexes(const EngineDocument &shown, const std::function<bool()> &current);
     const ChapterIndex &chapterIndex(ChapterIndex &index, const QVector<ChapterLink> &source,
                                      bool toc) const;
+    const ChapterIndex *chapterIndexFor(const QVector<ChapterLink> &links) const;
+    ldomXPointerEx chapterOpeningHeading(const ChapterLink &link,
+                                         const ldomXPointerEx &target) const;
+    ldomXPointerEx chapterPosition(const QVector<ChapterLink> &links, int entry) const;
     QString face_ = defaultFontFace;
     QString defaultFace_ = defaultFontFace;
     std::array<QString, 3> fallbackFaces_;
     QString alignment_ = "left";
     int pixels_ = defaultFontPixels(), spacing_ = defaultLineSpacing, paragraphSpacing_ = -1,
         paragraphIndent_ = -1;
+    bool skipOpeningIndent_ = true;
     int margin_ = defaultMarginPixels(), topMargin_ = defaultVerticalMarginPixels(margin_),
         bottomMargin_ = defaultVerticalMarginPixels(margin_);
     void activateFontParameters() const;
@@ -814,8 +889,13 @@ private:
     bool hideNonlinearFragments_ = false;
     bool inpageFootnotes_ = false;
     bool normalizePageMargins_ = true, reduceChapterSpacing_ = true;
+    bool normalizeWrapperMargins_ = false;
     bool normalizeTextColors_ = false;
     bool normalizeLightWeights_ = false;
+    bool normalizeBlankPages_ = false;
+    bool normalizeBodyFontSize_ = false;
+    // See ReaderSource::bodyFontSize.
+    int bodyFontSize_ = 0;
     QString verticalSpacing_ = "off", verticalSpacingScope_ = "all";
     int wordSpacing_ = 100;
     int justificationTracking_ = 0;
@@ -823,11 +903,17 @@ private:
     QString widowsOrphans_ = "publisher";
     QSize alternateViewport_;
     int alternateColumns_ = 1, alternateColumnSpacing_ = 0, layoutPpi_ = 0;
+    // Set for one change of the page size: it is refused when it cannot
+    // swap to the alternate layout, before anything is laid out.
+    bool swapOnly_ = false;
     QByteArray layoutCss_;
     QMap<int, QImage> cache_;
+    // The pages whose last draw showed a placeholder for an image that was
+    // not loaded yet.
+    QSet<int> placeholderPages_;
     // One retired page, owned only by this document. Never retain client images.
     QImage spareImage_;
-    quint64 imageRevision_ = 0;
+    quint64 imageRevision_ = 0, imageReleases_ = 0;
     bool refreshImages();
     // Changed rectangle between two cached page images, by sorted cache keys.
     QMap<QPair<qint64, qint64>, QRect> damage_;
@@ -855,6 +941,58 @@ private:
     void trim();
     void applyPublisherFontFallbacks();
     void applyStyleSheet();
+    // The engine's root font size. Normalize body text size sets it so that
+    // the book's body text has the reader's font size.
+    int rootFontPixels() const;
+    // Finds the body text size while Normalize body text size is on, and sets
+    // the engine's root font and relative font sizes from it.
+    void applyBodyFont();
+    void measureBodyFont();
     void configure(QSize size, const QJsonObject &saved);
 };
+
+// The factor for CREngine's limits on unpacked document records, from the
+// memory of the device. A negative amount means that it is not known.
+float unpackedStorageFactor(qint64 totalKib);
+// MemTotal from the text of /proc/meminfo, or -1.
+qint64 totalMemoryKib(const QByteArray &meminfo);
+// MemAvailable (or MemFree on older kernels) from /proc/meminfo, or -1.
+qint64 availableMemoryKib(const QByteArray &meminfo);
+// VmRSS from /proc/self/status, or -1.
+qint64 processRssKib(const QByteArray &status);
+
+// Live memory snapshot used to decide whether a whole-book layout fits.
+struct MemorySample
+{
+    qint64 totalKib = -1;
+    qint64 availableKib = -1;
+    qint64 rssKib = -1;
+};
+
+// Memory limits for a whole-book build on the current device. Negative values
+// mean no limit is enforced.
+struct WholeBookMemoryBudget
+{
+    qint64 maxSpineBytes = -1;
+    qint64 maxGrowthKib = -1;
+    qint64 minAvailableKib = -1;
+};
+
+WholeBookMemoryBudget wholeBookMemoryBudget(qint64 totalKib, qint64 availableKib);
+bool wholeBookFitsBudget(qint64 spineBytes, const WholeBookMemoryBudget &budget);
+// wholeBookFitsBudget() with the device's memory now, where the decoded
+// images of `resources` count as free. Purges as many of them as the book
+// needs when it fits only that way.
+bool wholeBookFitsMemory(qint64 spineBytes, ResourceCache *resources,
+                         WholeBookMemoryBudget *budget);
+// The spine item (its href) that a node of the document belongs to, or empty.
+QString imageSpineItem(ldomNode *node);
+bool wholeBookMemoryExceeded(const WholeBookMemoryBudget &budget, const MemorySample &sample,
+                             qint64 startRssKib);
+qint64 uncompressedMarkupBytes(const QMap<QString, qint64> &sizes);
+MemorySample currentMemorySample();
+bool hasCustomMemorySampleProvider();
+void setMemorySampleProvider(std::function<MemorySample()> provider);
+// Sets the limits for the next document that is created.
+void setUnpackedStorageLimit();
 } // namespace kobalt

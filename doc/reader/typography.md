@@ -3,7 +3,7 @@
 New books start with the text style of the last book read.
 
 - Settings > Defaults > Text for new books can choose the book defaults or a text preset instead. Margins apply globally regardless of that choice.
-- Without an inherited style, new books use the default reading font, initially Libron, at 11 pt, 150% line spacing, left alignment, 48 side margin units, 24 top/bottom margin units and hyphenation off.
+- Without an inherited style, new books use the default reading font, initially Libron, at 11 pt, 150% line spacing, left alignment, 48 side margin units, 21 top/bottom margin units and hyphenation off.
 - Left alignment and justification preserve publisher-centered text, headings and illustrations. Auto keeps all publisher alignment and is the last option in the alignment control.
 - Text size ranges from 6 to 48 pt.
   - Dragging snaps to evenly spaced marks at 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40 and 48 pt.
@@ -28,20 +28,20 @@ New books start with the text style of the last book read.
   - A Preview section heading, in the style of the headings in Settings, sits above it, and the text has the rest of the space.
   - It starts at the first word of the page that you were reading and ends at the last whole line that fits. If an illustration comes first, Text can start with the passage below it and explains where the preview starts.
   - The reading position stays the same. If a blank or illustrated page has no text for the preview, Text shows a labelled Lorem ipsum sample with the current reading settings.
+  - When newer work, such as another preview or a new layout, interrupts the preview before it is drawn, it is drawn again for the current page. This also applies to the Layout preview.
   - On a short text page, such as a title page or the end of a chapter, it continues with the text that follows, so it stays full.
 
-- Appearance and viewport changes keep the current page visible for the first second.
-  - During rotation, the current page continues painting at the new geometry until reflow finishes, so an empty backing store cannot leave the screen black.
+- Appearance changes keep the current page visible for the first second.
   - After one second, a modal and progress bar appear together over the same patterned backdrop as other blocking dialogs. Its single message identifies appearance changes or enabling or disabling Bold Reading.
-  - Rotation and resizing show no modal, because the placeholder text already shows that the page is being laid out again. The bar advances through style recalculation, then uses most of its range for pagination.
+  - The bar advances through style recalculation, then uses most of its range for pagination. [Rotation and resizing](viewport.md#viewport-transitions) show no modal.
   - Progress updates are limited to one per 200 ms, with phase boundaries and completion reported immediately. The modal closes when the latest request finishes, fails or is cancelled. Ordinary page turns do not show it.
 
-- Bold Reading is an optional checkbox in Settings > Display > Modes.
+- Bold Reading is Bold Mode, in Settings > Display > Modes.
   - It emphasizes the first half of each word's letters with the selected family's bold face, with the engine's usual fallback when a bold face is missing. Combining marks stay with their letters. Soft hyphens do not start a new prefix.
   - A word split across inline elements receives emphasis only in its first text fragment. Existing bold text, code, mathematics, ruby, vertical text and scripts that need contextual joining or word segmentation stay unchanged.
-  - Prefix emphasis applies to Latin, Greek, Cyrillic and Hebrew, including extended Latin and Cyrillic letters and fullwidth Latin text. The setting is off by default and applies to every book. Changing the checkbox saves and applies it immediately while Settings stays open.
-  - A failed save restores the checkbox and keeps the previous reading mode. Upgrades keep the saved Bionic Reading setting unless a Bold Reading setting already exists.
-  - Thickness and Variable weight are disabled while Bold Reading is enabled; their stored values return when it is off. Toggling the checkbox keeps the reading position and repaginates the book. Search, selections and links use the original text positions.
+  - Prefix emphasis applies to Latin, Greek, Cyrillic and Hebrew, including extended Latin and Cyrillic letters and fullwidth Latin text. The setting is off by default and applies to every book. A tap on the cell shows its new state at once, then saves and applies it while Settings stays open.
+  - A failed save turns the cell back to its previous state and keeps the previous reading mode. Upgrades keep the saved Bionic Reading setting unless a Bold Reading setting already exists.
+  - Thickness and Variable weight are disabled while Bold Reading is enabled; their stored values return when it is off. Turning it on or off keeps the reading position and repaginates the book. Search, selections and links use the original text positions.
 
 - Exit waits for a pending appearance preview and its application before saving the reading position.
   - If the preview cannot open, or the engine rejects the change, Exit can still close the book with the last usable appearance. A settings-file write failure keeps the draft open for a retry.
@@ -53,7 +53,7 @@ New books start with the text style of the last book read.
 ## Text presets
 
 - A text preset saves the Text panel's choices: font, size, thickness, variable weight, optical size, line spacing, alignment and hyphenation.
-  - It does not save margins or Styling. Kobalt ships four examples: Kobalt, Bookish, Modern and Classic. Kobalt matches the book defaults. Bookish uses NV Ancizar Serif at 11.5 pt, with 140% line spacing and two steps of extra thickness.
+  - It does not save margins or Styling. The built-in presets are Kobalt, Bookish, Modern, Classic and Editorial. Kobalt matches the book defaults. Editorial uses those settings with Amaron. Bookish uses NV Ancizar Serif at 11.5 pt, with 140% line spacing and two steps of extra thickness.
   - Modern is the text of Kobalt in NV Jost. Classic uses NV Garamond at 11.5 pt, with 145% line spacing and two steps of extra thickness. People can rename or delete them.
   - Settings > Defaults > Restore default presets asks first, then brings the examples back as they shipped, after the user's presets, when Settings closes.
   - It keeps the user's own presets; when the list would pass the limit, only the examples that fit return. A profile that already has a saved list keeps it. Kobalt keeps up to eight presets. New presets go first.
@@ -74,20 +74,20 @@ New books start with the text style of the last book read.
   - Save as new asks for a name and suggest one such as Libron 11.5. Names are unique without regard to case.
 
 - All opens a full screen that covers the bottom tab bar. Its close cell returns to the Text panel.
-- A page has three rows of two tiles. A phone in portrait shows one tile per row, as wide as the screen, so a page has three.
-- Each tile is a sample at 80% of the preset's size, a bold chapter heading and the paragraph under it, with its line spacing and alignment, rendered by the reader in the background.
+- A page normally has three rows of two tiles. A six-inch reader in landscape shows two rows of two tiles. A phone in portrait shows three full-width tiles.
+- The reader renders each sample in the background with the preset's font, size, line spacing and alignment. The grid scales the sample to the tile width, so the text can look larger or smaller than it does in the book. Portrait previews show a bold chapter heading above the paragraph. Landscape previews show only the paragraph.
   - A page renders each sample once and shows its samples together in one screen update.
   - Finished tiles stay in memory and in a disposable cache on storage, so they render once for a given screen size, theme, font set and sample settings, across books and restarts.
 - When a book shows its first page, the reader prepares the grid's first page: it reads the tiles from storage, or renders the missing ones one at a time while the reader is idle.
   - Opening All then shows a complete page in one screen update. Opening All before that has finished, or turning to another page, shows the grid first and the tiles together when they are ready.
 - Tap a tile to apply it, or hold it for its actions: an edit cell in the menu header renames the preset, and the rows are Update from current text and Delete preset.
 - Save Current Text is always the first tile on the first page. It opens the name dialog, including when the text matches a saved preset. At the preset limit, it explains that a preset must be deleted first.
-- Settings > Defaults > Text for new books uses the same grid, with Book default and Same as last book before the presets. Editing or deleting a preset does not change books that used it.
+- Settings > Defaults > Text for new books uses the same grid, with Book default and Same as last book before the presets. A phone in landscape shows two tiles side by side so the sample can show line spacing. Editing or deleting a preset does not change books that used it.
 
 ## Fonts
 
 - The font picker shows a compact grid above the navigation tabs, with the book still visible above it.
-  - The first choices are Publisher Fonts, Libron and a Set default font help button. Small uppercase captions show the number of usable embedded font families and the default font.
+  - The first choices are Publisher Fonts, Libron and Amaron. The Set default font help button occupies the bottom-right cell of the first Recommended Fonts page on e-readers. Small uppercase captions show the number of usable embedded font families and the default font.
   - When no embedded fonts are available, Publisher Fonts shows its selected serif fallback in its caption. A cell too short for the name and its whole caption drops the first caption lines, so the name keeps a full line.
   - A checkmark marks the selected reading font.
 
@@ -106,9 +106,12 @@ New books start with the text style of the last book read.
 
 - The reading picker also shows a saved international typeface under Supplemental Fonts (International) while it is selected for the book or set as the default.
 
+- On Kindle, see [Use and exit](../kindle-install.md#use-and-exit) for the folders Kobalt scans for custom fonts.
+- On PocketBook, copy fonts into `system/fonts/` or `applications/kobalt/profile/fonts/` on the USB drive. Both folders appear under Sideloaded Fonts.
 - Turn on Show sideloaded fonts first in System > Nitpicks to move Sideloaded Fonts ahead of Recommended Fonts in every picker.
 
-- The Kobalt Collection lists families alphabetically by display name. It includes Adelph, Alegreya, Aleo, Alizar, Andada, Appleton, Basker, Cartisse, Caslon, Castoro, Clara, Elstob, Erewhon, Halcyon, Membo, Publica, Readerly, Sable, Scarlet, Technical, Yrsa and Zilla Slab.
+- Recommended Fonts includes Amaron.
+- The Kobalt Collection lists families alphabetically by display name. It includes Adelph, Alegreya, Aleo, Alizar, Andada, Appleton, Basker, Bitter, Cartisse, Caslon, Castoro, Clara, Elstob, Erewhon, Halcyon, Membo, Publica, Readerly, Sable, Scarlet, Technical, Yrsa and Zilla Slab.
 - UI Fonts contains IBM Plex Mono, IBM Plex Sans, Kalam and Playpen Sans. Noto Serif appears under Supplemental Fonts (International) in the interface typeface pickers. Script-specific and math fallbacks still render book content automatically.
 
 - System Fonts lists TrueType and OpenType fonts installed with the firmware, including Kobo's compressed `QTD` fonts.
@@ -119,13 +122,13 @@ New books start with the text style of the last book read.
 - Sideloaded fonts can sit directly in `/mnt/onboard/fonts` or in folders up to two levels below it, such as `fonts/Family/static/`. Deeper folders, hidden files and folders, and Kobo's wrapped fonts, such as those in `fonts/kobo/`, are skipped.
 
 - Font pickers hide a KF variant when its matching NV family is available.
-  - They also recognize the unprefixed collection families Libron, Sourcerer, Cartisse and Readerly. A KF-only family remains available. The current choice remains visible, including a KF choice saved by an earlier build.
+  - They also recognize the unprefixed collection families Amaron, Libron, Sourcerer, Cartisse and Readerly. A KF-only family remains available. The current choice remains visible, including a KF choice saved by an earlier build.
   - Opening a picker does not replace saved font choices or change reading data. The reading picker also retains the default font.
 
 - Long press a font, including Publisher Fonts, to make it the default for new books, then confirm the change.
   - On desktop, right-click or press Shift+F10 for the same dialog.
   - The chosen font stays in its normal grid position, shows Default font below its name and becomes the initial font choice for new books when text inheritance is off or no previous style is available. Existing books keep their selected font.
-  - Publisher Fonts keeps the book’s font declarations and automatic fallbacks. Long press Libron to restore the built-in default override. The Aa help button beside Libron uses the current default override inside a circle and always shows instructions when tapped.
+  - Publisher Fonts keeps the book’s font declarations and automatic fallbacks. Long press Libron to restore the built-in default override. The Aa help button uses the current default override inside a circle and always shows instructions when tapped.
   - It does not change the default or the selected reading font.
 
 - Fonts with an optical-size axis show an Optical size slider below Text size. The slider uses whole-point steps and does not change the text size. Fonts use their declared optical-size default, rounded to a whole point. The manual value is saved with the book and restored after reopening. Fonts without this axis hide the row.
@@ -172,7 +175,7 @@ New books start with the text style of the last book read.
   - Page spacing outlines the reading area on both pages with a dashed line.
   - Below them, a larger view of the bottom of the changed page hatches the height each option leaves without text: below the last line with Normal, between lines with Expand, and above and below the text with Center.
   - The illustrations retain the original sample’s line positions and spare-space measurements. Each combination shows the original spread where the options differ. When the options look the same, the sheet says so.
-- Word spacing defaults to Normal (100% of the font’s space width). Narrow uses 80% and Wide uses 120%. It changes the normal width of spaces and can change line breaks and page count. Justification can still stretch spaces to fill a line, so two options can look the same on justified text. Automatic space shrinking remains disabled.
+- Word spacing defaults to 100% of the font’s space width. Drag the slider from 80% to 120%, with marks every 10 percentage points. The minus and plus buttons change the value by one percentage point. The preview updates when you release the slider or press a button. Word spacing can change line breaks and page count. Justification can still stretch spaces to fill a line, so two values can look the same on justified text. Automatic space shrinking remains disabled.
 - Justification tracking defaults to Normal, which keeps normal letter spacing.
   - Its sample is always justified. The sheet's note shows the current alignment and explains that the preference affects all books. Left, centered and right alignment explain that tracking has no effect now; Publisher explains that the book controls alignment.
   - Subtle and More allow adaptive letter spacing of up to 5% and 15% of the font size on loose justified lines. Lines that need no more than the subtle amount look the same with both.
@@ -191,8 +194,8 @@ New books start with the text style of the last book read.
   - It is unavailable while page spacing is Normal. The latter applies only when paragraph protection moves text that would otherwise fit on the page. It has no effect when those rules are disabled or do not affect the page break.
   - Both choices apply to all books when Settings closes.
 - Each column adjusts independently. Expansion keeps chapter endings unchanged and limits added leading to 12.5%. Centering can adjust a nearly full ending page.
-- Recognized decorative images, headings and figure captions keep their internal spacing while surrounding prose can adjust. Expand adds leading only between consecutive prose lines, with at least six prose lines and the existing spare-height limits. Decorations and captions do not count toward that minimum.
-- A CSS opening initial keeps the preceding content and its paragraph fixed; Expand and Center can adjust the prose below that prefix. Center requires that prose to fill at least 90% of the remaining height.
+- Recognized decorative images, headings and figure captions keep their internal spacing while surrounding prose can adjust. The same applies to paragraphs the book centers and spacers that contain a single nonbreaking space. Expand adds leading only between consecutive prose lines, with at least six prose lines and the existing spare-height limits. Fixed content does not count toward that minimum.
+- A CSS opening initial or a recognized letter floated to the left in a span at the start of a paragraph keeps that paragraph and the preceding content fixed. Expand and Center can adjust the prose below it. Center requires that prose to fill at least 90% of the remaining height.
 - Unknown media, tables, lists, preformatted or vertical text, unrelated floats, visible borders, backgrounds and footnotes keep their protection. Sparse pages stay unchanged. Text selection, links and highlights follow the displayed text.
 
 - Styling prepares each preview when its sheet opens.
@@ -209,13 +212,14 @@ New books start with the text style of the last book read.
   - Each placed line records its shared words and baseline. Font size is stored once. The interface draws the text at the preview resolution and uses the stored line measurements for the enlarged bottom edge.
   - Compare both themes and device sizes with the original captures when editing this data.
 
-- Settings > Styling > Paragraphs contains Paragraph adjustments. Its modal reuses three consecutive paragraphs from the Widows and orphans sample, with wider paper margins, above two sliders. The same diagonal hatching as Page spacing marks the extra gap between paragraphs, excluding normal line leading. Continuation lines show the effect of indentation.
+- Settings > Styling > Paragraphs contains Paragraph adjustments. Its modal reuses three consecutive paragraphs from the Widows and orphans sample, with wider paper margins. On short, wide screens the preview sits beside the controls. The same diagonal hatching as Page spacing marks the extra gap between paragraphs, excluding normal line leading. Continuation lines show the effect of indentation.
 - Each slider starts at Publisher, which keeps that part of the book's formatting. Spacing sets a fixed gap from 0% to 200% of the text size. First-line indent sets 0% to 300%.
 - Both sliders snap to Publisher and 25% steps from 0% through 200%. First-line indent also snaps to 300%. Intermediate stops have no extra tick or label. The visible markers keep their original positions. With 12 pt text, a 100% indent is 12 pt. The plus and minus buttons adjust each value by one percent of the text size.
-- Releasing a slider renders the sample with both choices.
+- Releasing a slider or changing the checkbox updates the sample.
+- Skip indent at chapter and section starts is checked by default. With a custom indent, the first prose paragraph after a recognized heading, contents entry or scene break starts without an indent. A larger gap and an unindented publisher paragraph can also mark a scene break. Results depend on how the book file is structured.
 - Custom spacing replaces vertical margins and padding on ordinary text paragraphs; custom indentation replaces their first-line indent. Headings, centered text, illustrations, quotations, lists, tables, notes, recognized verse and decorated or preformatted blocks keep their formatting. Unrecognized publisher markup can still need custom CSS.
   - Custom spacing keeps the publisher's margins and padding on named scene breaks and on paragraphs with unusually large top gaps compared with their neighbors.
-- Both choices apply to every book when Settings closes. Styling preview modals stay centered and are no wider than a seven-inch portrait screen, scaled for display density, including on larger landscape screens.
+- Paragraph adjustments apply to every book when Settings closes. Styling preview modals stay centered and are no wider than a seven-inch portrait screen, scaled for display density, including on larger landscape screens.
 
 ## Text rendering
 
@@ -255,8 +259,8 @@ New books start with the text style of the last book read.
 
 - The book's `dc:language` sets the text language, and `lang` attributes set it for parts of the text.
   - The language selects the hyphenation dictionary and the line-breaking rules. CREngine uses libunibreak for Unicode line breaking and its supported CSS `line-break` and `word-break` rules.
-  - Kobalt has dictionaries for English (US and UK), German, Dutch, French, Spanish, Italian, Portuguese (Portugal and Brazil), Estonian, Finnish, Georgian, Hungarian, Latvian, Lithuanian, Polish, Russian, Slovak, Slovenian and Ukrainian.
-  - Other languages recognized by CREngine use algorithmic hyphenation when their dictionary is not bundled. Books without a language declaration default to US English patterns. An unrecognized language tag also selects US English patterns. The hyphenation setting still decides whether text is hyphenated.
+  - Kobalt bundles every dictionary in the engine’s [hyphenation pattern list](../../src/engine/blaze/data/hyphenation-patterns.txt), including Swedish, classical and liturgical Latin, and the Russian dictionaries with English patterns.
+  - Books without a language declaration default to US English patterns. An unrecognized language tag also selects US English patterns. The hyphenation setting still decides whether text is hyphenated.
 
 - Dark mode automatically inverts grayscale illustrations with mostly white backgrounds and white borders. Colored images remain unchanged. A grayscale photograph with a white background can also qualify. This applies to images inside books, including SVGs. Library covers remain unchanged.
 
@@ -264,13 +268,13 @@ New books start with the text style of the last book read.
   - It does not change the book text, which has its own weight setting.
   - The interface adds 3/256 em to each stroke with the same FreeType emboldening as three steps of the reading weight, and keeps every letter's advance, so no text moves or wraps differently.
   - Displayed app text uses Kobalt’s GUI-thread FreeType, HarfBuzz and FriBidi renderer, including Latin text, dictionary definitions, footnotes, previews and license pages. It owns font metrics, wrapping and pagination. Qt parses rich-text markup without loading external resources.
-  - Reading-font bytes remain available even when Qt cannot register a face. Bold and italic are synthesized when the selected face lacks them. The book renderer keeps its separate worker-owned font manager.
+  - Reading-font bytes remain available even when Qt cannot register a face. Bold and italic are synthesized when the selected face lacks them. The book renderer keeps its separate worker-owned font manager. Opening the standalone Library does not register the full reading font collection with Qt.
   - Editable search and dictionary lookup fields and native operating-system controls retain Qt rendering.
   - Kobalt registers the bundled IBM Plex Sans, IBM Plex Mono and Instrument Serif with Qt unchanged for these controls, so they draw in the regular weight without the added strokes. Optically centered UI labels, including Exit Kobalt, use the same added weight.
   - Font samples use their explicit preview weight. Search excerpts in the book’s font keep their weight.
 
 - Text controls save the font, size, weight, optical size, line spacing, alignment and hyphenation per book.
-  - Layout controls save margins, header and footer choices, and Kobo orientation globally. These choices apply to existing and new books and persist across launches. An existing global choice takes precedence over an old book-specific choice.
+  - Layout controls save margins, header and footer choices, and the reading orientation on Kobo and Kindle globally. These choices apply to existing and new books and persist across launches. An existing global choice takes precedence over an old book-specific choice.
   - Before migration, the last text-style snapshot supplies the current margins. If no global header/footer or orientation choice exists, the first opened book supplies its old choice. Margins are stored in 300 ppi units and converted to the current screen density.
   - The advanced text options in Settings remain global. Android continues to follow system rotation.
 

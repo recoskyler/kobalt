@@ -5,7 +5,7 @@
 #include <limits>
 
 namespace kobalt {
-enum class LinkKind { None, Passage, Footnote, Website, Unavailable };
+enum class LinkKind { None, Passage, Footnote, Website, Unavailable, Unresolved };
 
 struct PageLink
 {
@@ -13,9 +13,20 @@ struct PageLink
     QVector<QRect> rectangles;
     LinkKind kind = LinkKind::None;
 
+    bool possibleFootnote() const
+    {
+        return kind == LinkKind::Footnote || kind == LinkKind::Unresolved;
+    }
+
     bool tappable(const QString &mode) const
     {
-        return mode == "all" || (mode == "footnotes" && kind == LinkKind::Footnote);
+        return mode == "all" || (mode == "footnotes" && possibleFootnote());
+    }
+
+    // Keep the same target before and after the reader checks the destination.
+    bool circularTarget(const QRect &rect) const
+    {
+        return possibleFootnote() && rect.width() < rect.height();
     }
 };
 
@@ -25,11 +36,6 @@ struct LinkHit
     QRect bounds;
 };
 
-inline bool narrowFootnote(const QRect &rect)
-{
-    return rect.width() < rect.height();
-}
-
 inline QRectF footnoteTarget(const QRect &rect, int highlightPadding)
 {
     const qreal diameter = rect.height() + 2 * highlightPadding;
@@ -38,7 +44,7 @@ inline QRectF footnoteTarget(const QRect &rect, int highlightPadding)
 }
 
 // Exact text wins over expanded targets, including text of a disabled link.
-// Overlapping footnote circles select the nearest reference rectangle.
+// Overlapping targets select the nearest text rectangle, including padded links.
 inline LinkHit linkAtPoint(const QVector<PageLink> &links, QPoint point, const QString &mode,
                            int highlightPadding, int ordinaryPadding = 0)
 {
@@ -53,19 +59,18 @@ inline LinkHit linkAtPoint(const QVector<PageLink> &links, QPoint point, const Q
         if (!link.tappable(mode))
             continue;
         for (const auto &rect : link.rectangles) {
-            if (link.kind != LinkKind::Footnote || !narrowFootnote(rect)) {
-                if (ordinaryPadding > 0
-                    && rect.adjusted(-ordinaryPadding, -ordinaryPadding, ordinaryPadding,
-                                     ordinaryPadding)
-                               .contains(point))
-                    return { i, rect };
+            if (link.circularTarget(rect)) {
+                const auto circle = footnoteTarget(rect, highlightPadding);
+                const auto delta = QPointF(point) - circle.center();
+                const qreal radius = circle.width() / 2;
+                if (delta.x() * delta.x() + delta.y() * delta.y() > radius * radius)
+                    continue;
+            } else if (ordinaryPadding <= 0
+                       || !rect.adjusted(-ordinaryPadding, -ordinaryPadding, ordinaryPadding,
+                                         ordinaryPadding)
+                                   .contains(point)) {
                 continue;
             }
-            const auto circle = footnoteTarget(rect, highlightPadding);
-            const auto delta = QPointF(point) - circle.center();
-            const qreal radius = circle.width() / 2;
-            if (delta.x() * delta.x() + delta.y() * delta.y() > radius * radius)
-                continue;
             const auto bounds = QRectF(rect);
             const qreal dx = point.x() - qBound(bounds.left(), qreal(point.x()), bounds.right());
             const qreal dy = point.y() - qBound(bounds.top(), qreal(point.y()), bounds.bottom());
@@ -85,5 +90,6 @@ struct LinkDetails
     QString label, target, html, error;
     // The chapter that contains the target, for passages and notes.
     QString chapter;
+    bool vertical = false;
 };
 } // namespace kobalt

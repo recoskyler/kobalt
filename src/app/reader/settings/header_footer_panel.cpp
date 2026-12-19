@@ -9,10 +9,10 @@
 #include "ui/dialogs/modals.h"
 #include "ui/style/fonts.h"
 #include "ui/style/private_text.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
 #include "support/percentage_text.h"
-#include "support/qt_font.h"
+#include "ui/style/qt_font.h"
 #include "support/strings.h"
 
 #include <QPainter>
@@ -585,8 +585,7 @@ QLabel *barTitle(QWidget *parent, const char *name)
     auto *title = new ui::InterfaceLabel(parent);
     title->setObjectName(name);
     title->setTextFormat(Qt::PlainText);
-    ui::readerStyle(title,
-                    ui::styles::brand(metrics::chrome::titleText) + "background:transparent;");
+    ui::setTreeLook(title, ui::looks::brand(metrics::chrome::titleText).transparent());
     return title;
 }
 
@@ -622,9 +621,7 @@ HeaderFooterView::HeaderFooterView(QWidget *parent) : ui::Panel(parent)
     clip->setObjectName("headerFooterClip");
     content = new QWidget(clip);
     pager = new ui::PagerBar(this, "headerFooter");
-    connect(pager->previous, &QPushButton::clicked, this,
-            [this] { showPage(pager->turnTarget(-1)); });
-    connect(pager->next, &QPushButton::clicked, this, [this] { showPage(pager->turnTarget(1)); });
+    pager->onTurn(this, [this](int direction) { showPage(pager->turnTarget(direction)); });
     contentRows = new QVBoxLayout(content);
     // Match the visible top inset, including the space above the preset miniatures.
     QMargins margins = metrics::panel::contentMargins;
@@ -778,7 +775,7 @@ FieldChooser::FieldChooser(QWidget *parent) : ui::Panel(parent)
     optionsButton = wrench;
     optionsPopup = new ui::ModalOverlay(this);
     optionsPopup->setObjectName("headerFooterSlotOptionsPopup");
-    optionsPopup->setProperty("reader_standard_modal", true);
+    optionsPopup->setStandardModal(true);
     optionsPopup->setDimmed(true);
     optionsPopup->dismissed = [this] { optionsPopup->hide(); };
     auto *card = optionsPopup->card();
@@ -867,12 +864,8 @@ FieldChooser::FieldChooser(QWidget *parent) : ui::Panel(parent)
     pager = new ui::PagerBar(this, "headerFooterFields");
     pager->previous->setAccessibleName(strings::get("header_footer.previous_fields"));
     pager->next->setAccessibleName(strings::get("header_footer.next_fields"));
-    connect(pager->previous, &QPushButton::clicked, this, [this] {
-        page = pager->turnTarget(-1);
-        arrange();
-    });
-    connect(pager->next, &QPushButton::clicked, this, [this] {
-        page = pager->turnTarget(1);
+    pager->onTurn(this, [this](int direction) {
+        page = pager->turnTarget(direction);
         arrange();
     });
     hide();
@@ -905,7 +898,7 @@ void setFieldValue(ui::DescribedOption *row, Field field, const headerfooter::Va
     style.digits = stripDigits;
     if (textPixels > 0) {
         style.sampleFont = ui::headerFooterFont(textPixels);
-        style.sampleWeight = ui::interfaceWeight() + ui::headerFooterAddedWeight();
+        style.sampleWeight = ui::interfaceBaseWeight() + ui::headerFooterAddedWeight();
     }
     row->setValue(shown.text, style);
 }

@@ -29,14 +29,14 @@ In Chapters, tap the three dots beside Close for publisher navigation.
   - Each panel keeps the same wrapping and boundary behavior as its arrows.
 - Definition, footnote and license text stops at its ends. Confirmation dialogs block paging behind them.
 - While Navigate uses the whole-book layout, page buttons move its preview by one page and the reading position changes only when you confirm the preview. Before Hybrid adopts the whole-book layout, page buttons turn the reading page and refresh the previews while Navigate stays open.
-- Bluetooth remotes and keyboards turn pages with the arrow keys, like Nickel's reader: right and down go forward, left and up go back. Other remote keys, such as page up and down, volume and media keys, do nothing, as in Nickel's reader.
+- On PocketBook and Kobo, a remote or keyboard that sends arrow keys can turn pages. Right and Down go forward. Left and Up go back. On PocketBook, arrow keys move the cursor while editing text. On Kobo, other remote keys, such as Page Up, Page Down, volume and media keys, do nothing.
 
 - Paginated lists and text panels also accept horizontal swipes: swipe left for Next and right for Previous.
   - Swipes use the panel's arrows, including their wrapping and end boundaries. Swiping a list row does not select it. Sliders, editable text, scrolling controls and views with their own swipe behavior keep their gestures. A font hold keeps its default-font action.
   - List swipes remain available regardless of the reading page's navigation setting.
 
 - Settings > Controls > Page navigation opens a choice of Swipes and taps, Taps only or Swipes only.
-  - Swipes and taps is the default. Hosts with page buttons also offer Hardware page turn buttons only. This setting controls page-turn tap zones and horizontal page swipes. Tapping the middle or title still opens the menu in every mode.
+  - Swipes and taps is the default. Hosts with page buttons also offer Hardware page turn buttons only. This setting controls page-turn tap zones and horizontal page swipes. The menu gesture and the title tap work in every mode.
   - Controls also has the separate option for vertical brightness and warmth gestures. The Controls tab uses a hand icon and sits directly below Display. The same modal has a Reverse swipe direction checkbox, off by default.
   - It flips only horizontal reading page-turn swipes, relative to the book’s page progression. It does not change tap zones, buttons, light gestures or swipes in panels and the Library.
   - The direction can be saved while Taps only or button-only is selected without enabling swipes. Both choices are saved for all books. A saved button-only choice falls back to swipes and taps on hosts without page buttons.
@@ -46,14 +46,20 @@ In Chapters, tap the three dots beside Close for publisher navigation.
   - Cancel discards the draft; Done saves it for all books without waiting for storage on the reading thread. Android labels its controls Volume up (+) and Volume down (−). Menus and Navigate previews keep the host's usual directions.
   - Keyboards, Bluetooth arrow keys, touch taps and swipes keep their existing behavior. Missing or invalid saved button actions retain the host's native direction, including Nickel's rotation and inversion policy.
   - On Kobo, the diagram shows which physical key uses the Button 1 or Button 2 assignment in the current orientation. In upright portrait, Button 1 is the upper key and Button 2 is the lower key.
+  - On Kindle Oasis 2 and 3, Button 1 is the upper button in the current grip and goes forward by default. Button 2 is the lower button and goes back. Changing grip swaps the physical buttons. Changing the book orientation in Layout does not change the grip.
   - Invert page buttons in landscape swaps the reading actions in either landscape orientation. This also swaps the native directions for buttons without a custom action. It is off by default.
   - Volume buttons keep their actions in every rotation.
 
+- Settings > Controls > Long press duration sets how long to hold the reading page to trigger a long press. Choose 500 ms (default), 750 ms, 1000 ms or 1500 ms. Increase it if you accidentally look up words when trying to turn the page.
 - Settings > Controls > Tap zones offers four diagrams: Left / right (the default), Reversed, Top / bottom and One-handed.
-  - Reversed uses the left third to go forward, the right third to go back and the middle third to open the menu, regardless of the book's page progression.
-  - Top / bottom uses the top 40% to go back, the bottom 40% to go forward and the middle 20% to open the menu. One-handed turns forward when you tap outside the marked center menu zone. Swipe to go back or forward.
+  - When the menu tap is enabled, Reversed uses the left third to go forward, the right third to go back and the middle third to open the menu, regardless of the book's page progression.
+  - With the menu tap, Top / bottom uses the top 40% to go back, the bottom 40% to go forward and the middle 20% to open the menu. One-handed turns forward when you tap outside the marked center menu zone. Swipe to go back or forward.
   - Choosing One-handed enables Swipes and taps. Taps only and Hardware page turn buttons only are unavailable until you choose another tap-zone preset. Invalid saved combinations fall back to Swipes and taps.
   - Left / right follows the book's page progression; Reversed, Top / bottom and One-handed keep their logical back and forward actions. The title and bookmark corner keep their existing actions in every preset.
+
+- Settings > System > Nitpicks > Open reader menu offers **Tap (default)**, **Swipe up**, **Swipe down** and **Tap or swipe (both)**. The combined choice keeps the menu tap zone and accepts both swipe directions. Start either swipe in the middle third of the page width. The title still opens the menu, and the left and right edge swipes still adjust brightness and warmth where supported.
+  - With Swipe up or Swipe down selected, the menu tap zone becomes part of the page-turn area. If page-turn taps are enabled, Left / right and Reversed use the left and right halves. Top / bottom uses the top and bottom halves. The midpoint belongs to the right or bottom half. The book's page progression still applies to Left / right. With One-handed, a tap anywhere in the reading area advances the page.
+  - Links and the bookmark corner keep their own actions. The Tap zones diagrams show the layout for the current menu setting.
 
 - Non-linear content starts on its own page: spine items marked `linear="no"`, footnote asides and footnote sections.
   - Page turns skip it. A link opens it, and page turns then stay in it until it ends. Page numbers and progress still count its pages.
@@ -63,6 +69,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 
 - Chapters keeps up to 10,000 total entries, including nested entries and headings without destinations.
   - The existing nesting-depth limit remains unchanged. Titles and the current chapter use source positions, so separate starts on the same page stay distinct.
+  - If a contents entry links to an opening paragraph just below a matching heading that starts the column, the chapter's title, page count and search scope start at the heading. A heading with its own contents destination stays separate. Selecting an entry jumps to the publisher's link.
   - Content beyond the entry limit remains readable through page turns and links, but it has no separate chapter-list entry and can retain the last indexed title.
 
 - Nested chapter groups have a plus or minus in a separate cell on the left.
@@ -72,27 +79,31 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 
 ## Links and footnotes
 
-- Settings > Styling > Book content > Footnotes below the text shows explicit EPUB notes below the reading text.
+- Settings > Styling > Book Content > Footnotes below the text shows explicit EPUB notes below horizontal text or to the left of vertical text.
   - It is off by default. Supported bodies use `epub:type` note, footnote, endnote or rearnote, the corresponding document roles, individual InDesign `._idFootnotes > ._idFootnote` blocks, or labeled Gutenberg note paragraphs inside `.footnotes > .footnote`.
+  - In a Gutenberg group, a labeled paragraph starts a note. The paragraphs, bulleted lists, numbered lists and block quotes that follow it belong to that note until the next label.
   - Groups and numeric links alone do not become page notes. Kobalt controls page-note margins, padding, borders and paragraph gaps. Emphasis, lists, links and equations retain their content and structure. Publisher note-section boxes are removed while page notes are enabled.
   - Long notes continue across pages. Popup interactions and the Tappable links choice remain available. Turning the option off restores ordinary page layout. The choice applies to all books; Restore appearance defaults turns it off.
   - With this option on, Fast and Hybrid use whole-book layout for linked page notes so a note can appear beside its reference even when they are in different chapters.
 
 - Standard Ebooks Kobo link wrappers use their publisher border without a second default underline. Ordinary links retain their default underline. Publisher link colors and decorations remain available.
 
-- Hold link text for 500 ms to select its word and open the shared selection popover.
+- Hold link text to select its word and open the shared selection popover.
   - Follow link performs the link action directly without another action menu.
   - By default, taps open recognised footnotes in a panel. Taps on other links still turn pages or open the reading menu.
-  - Follow link opens a recognised footnote or endnote in a sheet inside the reading area.
-    - Kobalt uses explicit note markup when available. Without it, short numbered or lettered references, Roman numerals and superscript or subscript references can identify a note. Links can include images, including image-only references inside superscript or subscript markup.
+  - Follow link opens a recognised footnote or endnote in an anchored card on e-readers six inches and larger. Cards use the available width on readers under eight inches when they fit above or below the selection. Phones and smaller devices use the full-width panel. Use Expand panel or Collapse panel to switch sizes where both are available. Dictionary lookups and footnotes share the last size. Long notes use page arrows.
+    - Text in a footnote panel uses the same font, size, line spacing and alignment as dictionary definitions. These settings are under System > Theming > Dictionary and Footnotes.
+    - Kobalt recognises note classes, roles and EPUB types regardless of case, even if the target chapter is not loaded. When Gutenberg notes share a container, the popup shows the selected labeled paragraph and its continuations up to the next label.
+    - Without explicit note markup, short numbered or lettered references, Roman numerals and superscript or subscript references can identify a note. Links can include images, including image-only references inside superscript or subscript markup.
     - Inferred notes must follow the reference, stay within 10,000 characters and have readable text. Chapter destinations and links that fill a paragraph stay ordinary links.
   - On short screens the sheet grows to leave room for the note above its controls.
-    - The Show in book row jumps to the note in the book; a small uppercase caption below it names the chapter that holds the note, without a trailing colon or full stop.
+    - The expanded panel’s Show in book row jumps to the note in the book; a small uppercase caption below it names the chapter that holds the note, without a trailing colon or full stop.
     - The reading status strip draws a divider whenever a panel meets its lower edge.
     - A note without a note container continues in the paragraphs after its first one, up to the next element with an ID or legacy anchor name, a heading, a new section or a forced page break.
   - Other internal links jump after you choose Follow link.
   - Return to passage appears as a footer row only while the reading menu is open.
-    - Closing the menu keeps the saved passage. The row shows an undo icon, Return to page followed by the original page number, and a small uppercase caption naming the original chapter. Its close button discards the return position.
+    - Closing the menu keeps the saved passage. The row shows an undo icon, Return to page followed by the current page number of that passage, and a small uppercase caption naming the original chapter. Its close button discards the return position.
+    - After a layout change or when Hybrid finishes counting pages, the number updates to the page that contains the saved passage. You can still return to the passage while Kobalt looks up its page number.
     - A jump from Chapters, from its landmarks or to a printed page saves the page you left in the same way.
 - For a web link, Kobalt opens a centered confirmation modal with the full URL and asks whether to open it in the browser.
   - Choose Open to open an HTTP or HTTPS link in Kobo's built-in browser or the Android or desktop browser. Choose Cancel to keep reading. If the browser is unavailable, the URL stays visible and Open is disabled.
@@ -103,6 +114,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 
 - Tap a footnote reference or within its circular target to open its panel.
   - Only references narrower than their height get circular targets; wide footnote links keep their text-sized targets. Each circle is centered on its reference and has the same height as the link highlight rectangle. This gives narrow references extra space on either side.
+  - A page turn computes the hit regions of its visible links. The reader recognizes explicit note references from their markup. When you select an unmarked internal link, it checks the destination, identifies inferred notes and builds the popup for the selected note. In Footnotes only mode, a tap on an ordinary passage keeps its page-tap action. For an ordinary word, the reader first checks the destination markup. It lays out the destination if the link looks like a note reference, the markup identifies a note or the publisher’s CSS could mark one. For a direct tap, the reader highlights an unmarked link once it recognizes the note. If the destination is unavailable, the reader keeps your place and shows a message.
   - Exact link text takes priority; overlapping footnote targets choose the nearest reference rectangle. Other links keep their text-sized targets for passage navigation or website confirmation.
   - Direct taps take priority over page tap zones and the bookmark corner, including when page-turn taps are disabled. Taps outside these targets keep the configured page, menu and bookmark actions.
   - Direct taps are inactive while reading controls are open or annotation mode is enabled. Long presses keep word selection, dictionary lookup and Follow link.
@@ -110,7 +122,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 
 - Kobalt keeps the book’s link styling.
 - When reading controls are open and Highlight links is not hidden, pages containing links show a compact Highlight links button with the link count above the scrubber or bottom tabs. Tap the button to reveal the links: each link gets a gray background and an outline.
-- Narrow footnote and endnote references use circles instead of rectangles. Wide note links keep rectangular highlights. Overlapping circles are clipped where the neighboring link takes priority, using the same nearest-rectangle rule as taps.
+- Narrow note references and narrow unmarked internal links use circles for both the highlight and the tap target. The reader checks the destination only when you tap. Wide links, explicit passage links and websites keep rectangular highlights. Where tap targets overlap, exact link text wins. Otherwise the tap selects the nearest link text.
 - Pressing a revealed link slightly changes its gray highlight until release. Highlight links accepts taps only: holding does not select text, and swipes and annotation shortcuts are inactive. Releasing a stationary press follows the link; dragging cancels it.
 - Tap a link to follow it; the reading controls stay closed.
 - Reveal mode hides the normal toolbars so they cannot cover links. A label replaces the header strip, or the footer strip when the header is too small, in that strip’s face and size: “Tap a highlighted link to follow it” on the left and “Tap elsewhere to exit” on the right.
@@ -121,17 +133,21 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 ## Search
 
 - Search uses Kobalt's keyboard on Kobo and Mac and the system keyboard on Android.
-- Search starts with Whole book.
-  - The scope button beside Search shows the icon of the selected scope and opens the Search in radio list. Each radio row shows the same icon on the right. It also offers Current chapter, Up to this page and After this page.
-  - A section header below the search box shows the selected scope. The current page and chapter are fixed at the original search position, including when returning from a result. Up to this page includes the displayed page and clips excerpts at its end. After this page starts on the following page.
+- Search in the reading menu opens an empty field with Whole book selected. If the last search found matches, Show previous search results restores its query, options, scope and results page. Submitting a new search replaces those results. In Hybrid mode you can search while the page count is pending. Search uses the chapter text until a whole-book layout is available for a new query.
+  - The scope button beside the query shows the icon of the selected scope and opens the Search in radio list. Each radio row shows the same icon on the right. It also offers Current chapter, Up to this page and After this page.
+  - A section header below the search box shows the selected scope and the match count. For example, it can show “8 matches up to this page” or “118 matches after this page”. Reopening results keeps the original page and chapter. Submitting a different query sets the search scope and return position relative to the page you are reading. Up to this page includes the displayed page and clips excerpts at its end. After this page starts on the following page.
 - Search delivers all matches in background batches and resolves excerpts and page numbers on the worker only for the visible results page. Chapter captions use the existing chapter list. Only the current results page retains resolved details; browsing another page resolves its details on demand.
+  - When Hybrid finishes counting pages, Search updates the visible page numbers and the return page without repeating the search.
   - Tap the result-page counter to enter a results page number when there is more than one page. The first result appears immediately.
-  - While scanning, automatic count and pagination updates are batched every two seconds. Completion updates the total immediately; user paging stays responsive. Returning from a result restarts a search that was still scanning when closed.
+  - Search updates the list as soon as the first page of matches is available. While scanning the rest of the book, it updates the count and pagination every two seconds. Completion updates the total immediately.
+  - After opening a match, open the reading menu and tap Return to search to reopen the same results page. The close button on the row discards the shortcut. If the search was still scanning, it starts again and returns to the saved match as soon as it finds it. After a resize, the results page may fit a different number of rows.
+  - Return to original position appears above the page controls with the first matches. The page number sits on the right or below the label if space is limited. It closes Search and goes back to where you started. The back arrow closes Search and keeps your current reading position.
 - The Kobalt keyboard follows the reader's light or dark mode. It takes a third of the screen height, but at least four rows of keys as tall as their labels, so a short screen keeps keys that can be tapped.
 - On Android, Search keeps the capitalization you type.
 - Submitting a query closes the keyboard and stops editing the query. Tap the query to edit it again. If the layout changes while Search is open, Kobalt restarts the query after the new layout is ready and replaces its results, including completed results.
 - Opening Search prepares searchable text on the engine worker while the user types. Queries reuse this in-memory text and its source-position map; they do not scan rendered pages. Preparation and matching yield between worker batches. Layout changes discard the prepared text. Closing Search or submitting another query cancels the previous search.
-- Search ignores case and matches ligatures such as "ﬁ", non-breaking hyphens and zero-width characters as typed.
+- By default, Search ignores case and matches parts of words. Tap the sliders beside Search to turn on Whole words only or Match case. Apply runs the query again. The options reset with the search panel when you close the book or change the interface text size. Changing Match case rebuilds the prepared text on the worker.
+- Search matches ligatures such as "ﬁ", non-breaking hyphens and zero-width characters as typed. A match can span changes in text style. It stops at a visible line break (`<br>`).
 - Selecting a result highlights the match until the displayed page changes.
   - Page turns and typesetting previews clear this temporary highlight. Each result shows its page and chapter, and an excerpt in the font the book is displayed in.
   - With Publisher fonts, the excerpt uses the book's own face when it is a bundled, built-in or sideloaded font, and Libron otherwise.
@@ -154,6 +170,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
   - Without a declared end, the range extends to the end of the volume. You can then mark the end of the new book.
 
 - The main text starts at page 1 and reaches 100% on its last page.
+  - Search results, Return to original position and Return to page use the same numbering as Chapters and Navigate. If you enable publisher page numbers, the reader uses the publisher’s label where available.
   - Pages before and after the main text each start a separate count. In Settings > System > Secondary page numbers, choose uppercase Roman (the default), lowercase Roman, Arabic numbers, lowercase letters, or section-prefixed numbers (F1 or B1).
   - Each option shows examples for both sections. The choice applies to all books. You can read, bookmark and resume any of these pages. EPUB 3 body and back matter and EPUB 2 guide references can supply the defaults.
   - For EPUB 3, Kobalt includes an adjacent prologue before the main text and adjacent epilogues after it when the publication identifies them with a structural type or a landmark. It stops at intervening content or a non-linear spine item. A prologue in a preview after the story does not extend the end. Chapter titles alone do not move either flag.

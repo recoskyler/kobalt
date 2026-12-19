@@ -12,6 +12,7 @@ class AssetBundle;
 }
 
 namespace kobalt::ui {
+bool registerEditorFont(const QFont &font, const QString &word = {});
 // Load native-editor script fallbacks only when their characters are displayed.
 void prepareNativeEditor(QLineEdit *editor);
 // Consume verified bytes on the GUI thread before constructing reading controls.
@@ -44,7 +45,7 @@ QString defaultHeaderFooterFontFamily();
 QFont headerFooterFont(int pixels = -1);
 void setHeaderFooterAddedWeight(int steps);
 bool interfaceFontsMatch(const QString &mainFace, const QString &monoFace, const QString &stripFace,
-                         int stripWeight);
+                         int uiWeight, int stripWeight);
 int headerFooterAddedWeight();
 // Default keeps the native text path. Extra weight uses synthetic FreeType strokes.
 int headerFooterTextWeight();
@@ -58,6 +59,8 @@ int opticalCenterShift(const QFont &first, const QFont &last);
 void keepInterfaceUnhinted(QWidget *window);
 QFont chromeFont(int pixels = -1);
 QFont brandFont(int pixels, bool italic = false);
+// For book titles, use one face that covers all visible letters when possible.
+QFont brandFontForText(int pixels, const QString &text);
 // Uppercase, spaced monospace for notes, counts and section captions.
 QFont captionFont(int pixels = metrics::chrome::captionText);
 
@@ -75,10 +78,10 @@ inline constexpr int heavierTextSteps = 3;
 // whether the weight changed.
 bool setInterfaceWeight(int steps);
 int interfaceWeight();
-// Draws the widgets under `root` again with the current faces. Pass
-// `restyled` when `root` has just been given a changed style sheet, which
-// already repolished every widget under it.
-void refreshInterfaceText(QWidget *root, bool restyled = false);
+int interfaceBaseWeight();
+void setInterfaceAddedWeight(int steps);
+// Draws the widgets under `root` again with the current faces.
+void refreshInterfaceText(QWidget *root);
 // A copy of `font` that loads its faces again. Documents that keep a font
 // renew it when they receive QEvent::FontChange.
 QFont renewedFont(const QFont &font);

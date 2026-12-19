@@ -4,7 +4,7 @@
 
 ## Book keys
 
-- Book keys come from `BookmarkStore::bookKey`.
+- `BookmarkStore::bookKey` uses `kobo-<lowercase UUID>` for UUIDs, `kobo-id-<hash>` for other supported server IDs and `file-<fingerprint>` for sideloaded books. The SHA-256 hash preserves case distinctions in server IDs.
 - Native book identities stay the same across downloads. Sideloaded books use their content fingerprint.
 - A changed file can adopt the annotations of the previous record at the same path.
 
@@ -86,6 +86,7 @@ My Words stores dictionary lookups in the `saved_words` table.
 - A repeated lookup increments the count and updates the latest time. When it found an entry, it also updates `definition` and `dictionary`. A lookup without an entry never replaces a saved definition. The first sentence and position stay.
 - Each row keeps a snapshot of the book: reading identity, content fingerprint, source key, title and author. Opening the book updates the source key, title and author.
 - The sentence is at most 1,024 UTF-16 code units, the definition HTML at most 16 KiB, and other text at most 4,096 code units. Times are UTC milliseconds.
+- Lists read the word keys, sort fields and labels. List rows fetch definitions and context for the visible page. The large-word grid fetches the selected word when it opens.
 - There is no foreign key to annotations or the Library, so removing a book keeps its words.
 - Reads and writes run in order on the profile writer. Results come back through the owner's event queue, so a lookup never waits for storage.
 - The Android and desktop Library find a word's book by source key, then by title and content fingerprint. The fingerprint check reads only the archive directory. A local file must match the saved fingerprint. An Android document matches by key alone.
@@ -96,8 +97,8 @@ My Words stores dictionary lookups in the `saved_words` table.
 Exports are ZIP files for reading outside Kobalt. They are not backups and cannot be imported. They do not change saved-data versions or Nickel settings.
 
 - Each ZIP holds one UTF-8 file: `annotations.md` or `annotations.html`.
-- Both formats group consecutive chapters in source order, number the annotations and leave out page numbers.
-- Each entry has its creation time. Markdown shows UTC. HTML starts with UTC text and shows local time when JavaScript runs.
+- Both formats group consecutive annotations with the same chapter label, number the annotations and leave out page numbers. Markdown follows the list’s sort order, with book order for tied timestamps. HTML starts in book order.
+- Each entry has its creation time. Markdown uses the exporting device’s timezone. HTML starts with UTC text and shows the browser’s local time when JavaScript runs.
 - HTML embeds Libron Regular as base64, with a comment naming the SIL Open Font License 1.1. Without the font asset it falls back to a system serif.
 - HTML has search and three sort orders: Book order, Newest first and Oldest first. Date sorts use source order for ties and keep the numbers.
 - HTML draws the saved marker, underline or dotted underline in the reader's palette, with the reader's fallbacks. The Show annotation styling option hides or shows these, also when printing.
@@ -105,6 +106,6 @@ Exports are ZIP files for reading outside Kobalt. They are not backups and canno
 - Export asks for confirmation, naming the book and the ZIP contents.
 - Export fetches complete records in one revision-checked request, including notes. It waits for the location lookup. Unresolved passages sort after resolved ones, in saved order.
 - The suggested name is the sanitized title, the first 16 hex characters of the SHA-256 book identity, and `-markdown.zip` or `-html.zip`.
-- Kobo writes to `/mnt/onboard/Kobalt/Annotations/`. An existing file needs a separate Replace approval, checked again before writing.
+- Kobo writes to `/mnt/onboard/Kobalt/Annotations/` and displays the path relative to the USB drive root. An existing file needs a separate Replace approval, checked again before writing.
 - Mac and Android use the native save picker, with overwrite confirmation. Cancelling writes nothing.
 - Local files are written with `QSaveFile`. Android `content:` files are written with `QFile`. Whether that replace is atomic depends on the document provider.

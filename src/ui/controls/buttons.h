@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "render/tap_zones.h"
 #include "text.h"
+#include "widget_traits.h"
 #include "ui/style/theme.h"
 #include "ui/style/metrics.h"
 #include <QBoxLayout>
@@ -9,6 +10,8 @@
 #include <QPushButton>
 #include <QImage>
 #include <functional>
+
+class QStyleOptionButton;
 
 namespace kobalt::ui {
 inline bool isHoverEvent(const QEvent *event)
@@ -76,7 +79,18 @@ public:
 
     bool isIconAboveLabel() const { return iconAboveLabel; }
 
+    // Under a Kobalt root, the size of the label and icon in the button's
+    // look: its box sizes, padding and borders. Elsewhere, the host style's.
+    QSize sizeHint() const override;
+
 protected:
+    // Under a Kobalt root, the box and label of the button's look; elsewhere,
+    // the host style's push button. Clear the option's text and icon to draw
+    // only the box.
+    void drawPushButton(QPainter &painter, const QStyleOptionButton &option) const;
+    // The rectangle inside the padding and borders.
+    QRect labelRect(const QStyleOptionButton &option) const;
+    QSize sizeForContents(const QSize &contents, const QStyleOptionButton &option) const;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     void initStyleOption(QStyleOptionButton *option) const override;
 #else
@@ -95,6 +109,29 @@ private:
     bool iconAboveLabel = false;
     bool hasConfiguredIcon = false, hasIconTheme = false;
     QColor iconInk;
+};
+
+// The rail and the section list share a button. Changing its displayed text
+// must not discard the original capitalization or the icon used for tinting.
+class TabButton final : public Button
+{
+public:
+    TabButton(const QString &label, ControlIcon glyph, QWidget *parent)
+        : Button(label, parent), label(label), glyph(glyph)
+    {
+    }
+
+    const QString label;
+    const ControlIcon glyph;
+};
+
+class ActionButton : public Button, public WidgetTraits
+{
+public:
+    explicit ActionButton(QWidget *parent) : Button(parent), WidgetTraits(this) { }
+
+    ActionButton(const QString &text, QWidget *parent)
+        : Button(text, parent), WidgetTraits(this) { }
 };
 
 // A selectable diagram of the actual page hit regions, with a label below it.
@@ -124,7 +161,8 @@ private:
 class TapZoneButton : public Button
 {
 public:
-    TapZoneButton(tapZones::Layout layout, bool rightToLeft, QWidget *parent);
+    TapZoneButton(tapZones::Layout layout, tapZones::MenuTap menuTap, bool rightToLeft,
+                  QWidget *parent);
     QSize sizeHint() const override;
 
 protected:
@@ -132,6 +170,7 @@ protected:
 
 private:
     tapZones::Layout layout;
+    tapZones::MenuTap menuTap;
     bool rightToLeft;
 };
 
@@ -247,7 +286,7 @@ public:
         update();
     }
 
-    enum class DescriptionStyle { Standard, Information };
+    enum class DescriptionStyle { Standard, Compact, Information };
     void setDescription(const QString &text, DescriptionStyle style = DescriptionStyle::Standard);
 
     void setValueCaption(bool enabled)
@@ -270,6 +309,8 @@ public:
     QWidget *sample() const { return rowSample; }
 
     QString typefacePreview() const { return previewFace; }
+
+    Edges rules() const { return rule; }
 
     void setRule(Edges edges)
     {
@@ -309,10 +350,16 @@ private:
     int previewDensity = 0;
     Edges rule;
     bool chevron = false, iconVisible = true, valueCaption = false;
+    // The width of the row sample or typeface preview, or 0 without one.
+    int previewWidth() const;
 };
 
 CaptionButton *makeCaptionButton(QWidget *parent, QBoxLayout *layout, const char *name,
                                  const QString &text, std::function<void()> action);
+
+CaptionButton *listAction(QWidget *parent, QBoxLayout *rows, const char *name, const QString &label,
+                          std::function<void()> action, bool wrap = false,
+                          int rowHeight = metrics::chrome::listActionHeight);
 
 // The hit area follows the widget's bounds. Contents margins position the smaller visible mark.
 class DismissButton : public Button

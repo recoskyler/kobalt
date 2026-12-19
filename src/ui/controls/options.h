@@ -7,10 +7,13 @@
 #include <QVector>
 #include <functional>
 
-class QLabel;
 
 namespace kobalt::ui {
 enum class ControlIcon;
+
+// The Settings check box: an outlined square, filled with a tick when checked.
+void paintCheckBox(QPainter &painter, const QRect &box, bool checked, const QColor &ink,
+                   const QColor &paper);
 
 class DescribedOption : public QCheckBox
 {
@@ -18,6 +21,8 @@ public:
     DescribedOption(const QString &text, const QString &description, QWidget *parent);
     int heightForWidth(int width) const override;
     void setDescription(const QString &text);
+
+    const QString &descriptionText() const { return description; }
 
     void setFontPreviewSource(const FontPreviewSource &value)
     {
@@ -82,13 +87,16 @@ public:
     // An icon before the label, placed like the icons of list action rows.
     enum class IconBranch { None, Parent, Child };
     void setLeadingIcon(ControlIcon icon, IconBranch branch = IconBranch::None);
-    // The wordmark replaces the painted title and shares the checkbox's click target.
-    void setTitleLabel(QLabel *label);
+    // A toggle whose change is still happening: its track takes the dimmed
+    // backdrop's diagonal lines, a hollow knob waits on the checked side and
+    // taps do nothing until the owner clears it.
+    void setBusy(bool value);
+
+    bool busy() const { return changing; }
 
 protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *) override;
-    bool event(QEvent *event) override;
     bool hitButton(const QPoint &position) const override;
     void paintEvent(QPaintEvent *) override;
 
@@ -97,11 +105,11 @@ private:
     FontPreviewSource fontPreview;
     QString description, value;
     ValueStyle valueStyle;
-    QLabel *titleLabel = nullptr;
     QWidget *preview = nullptr;
     QSize previewSize;
     int leadingIcon = -1;
     IconBranch iconBranch = IconBranch::None;
+    bool changing = false;
     int iconSpace() const;
     // Large text makes the title line taller by what it adds to the line
     // height; the description moves down with it.
@@ -114,8 +122,6 @@ private:
     // The title line, before a label that stands alone is raised.
     QRect labelLine() const;
     QFont labelFont() const;
-    // Moves the title label to its place in the title line.
-    void placeTitleLabel();
     void placePreview();
 };
 

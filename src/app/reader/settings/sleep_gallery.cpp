@@ -1,11 +1,10 @@
 #include "sleep_gallery.h"
 
-#include <QPointer>
-#include "settings_panel.h"
-
 #include "app/reader/views/sleep_screen.h"
+#include "render/sleep_paint.h"
 #include "support/strings.h"
 #include "ui/controls/buttons.h"
+#include "ui/controls/page_heading.h"
 #include "ui/controls/paging.h"
 #include "ui/dialogs/modals.h"
 #include "ui/controls/text.h"
@@ -13,11 +12,12 @@
 #include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
 #include "ui/style/scale.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
 
 #include <QHBoxLayout>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QPolygonF>
 #include <QRegion>
 #include <QPainter>
@@ -173,9 +173,13 @@ private:
     {
         const auto area = previewArea(slot);
         const bool selected = entry.design == gallery->current_;
+        // A disabled entry fades only its preview. Its radio and name take the
+        // solid disabled label color, as disabled rows do.
         if (!entry.enabled)
             painter.setOpacity(.45);
         painter.drawImage(area.topLeft(), gallery->preview(entry, area.size()));
+        painter.setOpacity(1);
+        const auto ink = entry.enabled ? colors.ink : colors.disabledLabel;
         painter.setRenderHint(QPainter::Antialiasing, false);
         const int gap = ui::px(8);
         if (selected) {
@@ -195,7 +199,7 @@ private:
         // Centre the radio dot and name under the preview. Labels share a
         // baseline so descenders do not lift a name above its neighbours.
         const QFont name = ui::interfaceFont(ui::metrics::text::secondary);
-        const QString label = SleepGallery::label(entry.design, gallery->brand_);
+        const QString label = SleepGallery::label(entry.design);
         const int dot = int(ui::metrics::settings::checkboxSize);
         const int spacing = ui::px(16);
         const auto cellArea = cell(slot);
@@ -206,22 +210,21 @@ private:
         int x = cellArea.left() + (cellArea.width() - dot - spacing - nameWidth) / 2;
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF track(x + 1, top + (lineHeight - dot) / 2.0 + 1, dot - 2, dot - 2);
-        painter.setPen(QPen(colors.ink, ui::px(2)));
+        painter.setPen(QPen(ink, ui::px(2)));
         painter.setBrush(colors.paper);
         painter.drawEllipse(track);
         if (selected) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(colors.ink);
+            painter.setBrush(ink);
             const qreal inset = track.width() / 4;
             painter.drawEllipse(track.adjusted(inset, inset, -inset, -inset));
         }
         x += dot + spacing;
-        painter.setPen(colors.ink);
+        painter.setPen(ink);
         painter.setFont(name);
         ui::drawSegmentPrivateText(painter, QRect(x, top, nameWidth + 2, lineHeight),
                                    ui::elideInterfaceText(label, name, nameWidth + 2),
                                    Qt::AlignLeft);
-        painter.setOpacity(1);
     }
 
     SleepGallery *gallery;
@@ -231,13 +234,12 @@ private:
 
 SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Design current,
                            const sleep::Snapshot &sample, QSize screen, sleep::NativePreview native,
-                           bool followReading, ReaderBrand brand)
+                           bool followReading)
     : ui::Panel(parent),
       entries_(std::move(entries)),
       current_(current),
       sample_(sample),
       native_(native),
-      brand_(brand),
       screen_(followReading ? screen
                             : QSize(qMin(screen.width(), screen.height()),
                                     qMax(screen.width(), screen.height()))),
@@ -256,10 +258,10 @@ SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Desig
     auto *headingRows = new QHBoxLayout(heading);
     headingRows->setContentsMargins(0, 0, 0, chrome::heavyRule);
     headingRows->setSpacing(0);
-    title_ = new SettingsTitle(strings::get("sleep.gallery_title"), heading);
+    title_ = new ui::PageHeading(strings::get("sleep.gallery_title"), heading);
     title_->setObjectName("sleepGalleryTitle");
     title_->setContentsMargins(chrome::inset, 0, chrome::inset, 0);
-    ui::readerStyle(title_, ui::styles::brand(chrome::titleText) + "background:transparent;");
+    ui::setTreeLook(title_, ui::looks::brand(chrome::titleText).transparent());
     headingRows->addWidget(title_, 1);
     followOrientation_ = new ui::CheckCellButton(ui::ControlIcon::DeviceRotate, heading);
     followOrientation_->setChecked(followReading);
@@ -282,9 +284,9 @@ SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Desig
                 return;
             }
             const auto size = gallery.readingScreen_;
-            gallery.screen_ = checked ? size
-                                      : QSize(qMin(size.width(), size.height()),
-                                              qMax(size.width(), size.height()));
+            gallery.screen_ = checked
+                    ? size
+                    : QSize(qMin(size.width(), size.height()), qMax(size.width(), size.height()));
             gallery.previews_.clear();
             gallery.grid_->update();
             gallery.orientationNotice_->showFor(
@@ -312,9 +314,7 @@ SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Desig
     rows->addWidget(grid_, 1);
     pager_ = new ui::PagerBar(this, "sleepGallery");
     rows->addWidget(pager_);
-    connect(pager_->previous, &QPushButton::clicked, this,
-            [this] { showPage(pager_->turnTarget(-1)); });
-    connect(pager_->next, &QPushButton::clicked, this, [this] { showPage(pager_->turnTarget(1)); });
+    pager_->onTurn(this, [this](int direction) { showPage(pager_->turnTarget(direction)); });
     int start = 0;
     for (int index = 0; index < entries_.size(); ++index)
         if (entries_[index].design == current_)
@@ -324,13 +324,8 @@ SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Desig
 
 SleepGallery::~SleepGallery() = default;
 
-QString SleepGallery::label(sleep::Design design, ReaderBrand brand)
+QString SleepGallery::label(sleep::Design design)
 {
-    if (design == sleep::Design::Stock) {
-        const auto name = readerBrandName(brand);
-        return name.isEmpty() ? strings::get("sleep.design_stock")
-                              : strings::get("sleep.design_stock_brand").arg(name);
-    }
     return strings::get(
             QStringLiteral("sleep.design_%1").arg(sleep::value(design)).toLatin1().constData());
 }

@@ -4,10 +4,11 @@ Caches hold no reading data. Kobalt can always rebuild them, and rebuilding neve
 
 ## Blaze parsed books
 
-- On Kobo, Blaze keeps parsed books in `.cache/` in Hybrid and Accurate modes.
+- On Kobo in integrated mode, Blaze keeps parsed books in `.adds/kobalt/userdata/.cache/` in Hybrid and Accurate modes.
 - Beta 8 used `.cache/` and beta 9 used `.cache-blaze/`. Before Blaze first uses the cache after an upgrade to beta 10, Kobalt removes both old caches. It records completion in `.blaze-cache-v1` in the profile root. Later book opens keep the new `.cache/`. If a downgrade recreates `.cache-blaze/`, Kobalt removes it the next time it prepares the cache.
 - On Android, the cache is `blaze-documents/` in the app's cache folder. Android can clear it and leaves it out of backups. A book then parses again.
-- Desktop builds keep no parsed books.
+- On PocketBook and Kindle, the cache is `.cache/` in the Kobalt profile.
+- Desktop builds and Kobo Standalone Mode keep no parsed books.
 - The budget is 128 MiB. The format is engine-specific binary. It is not an interchange or backup format.
 - The engine deletes files it does not recognize in the folder.
 - Once the reader shows the whole book, Blaze writes the parsed book in idle steps. Closing writes the rest. See [cache step timing](../engines.md#the-reader-comes-first).
@@ -18,19 +19,20 @@ Caches hold no reading data. Kobalt can always rebuild them, and rebuilding neve
 
 Two keys decide whether a cache is reused.
 
-The parser format is the `formatVersion` argument of `documentCacheChecksum` in `src/engine/blaze/adapter/document_cache.h`.
+The parsed book and [saved page counts](book-state.md#page-estimate) share the parser format `documentCacheFormat` in `src/engine/blaze/adapter/document_cache.h`.
 
-- The checksum also holds the beta 7 policy token from `platforms/cache-policy.cmake` and the requested DOM version.
+- The checksum also holds the beta 7 policy token from `cmake/cache-policy.cmake` and the requested DOM version.
 - Dependency revisions, build recipes and patch checksums do not change it.
 - Review upstream and local patches before calling an update compatible.
 - Bump the format when parser or preprocessing changes make a cached DOM unsafe to reuse. The book is then parsed again on its next opening.
 - CREngine also rejects incompatible engine formats. Density, user CSS and bold-reading variants keep their own checks.
 
-The rendering policy is `rendering_version` in `platforms/cache-policy.cmake`, plus the names and contents of the bundled XML and packed hyphenation patterns.
+The rendering policy is `rendering_version` in `cmake/cache-policy.cmake`, plus the names and contents of the bundled XML and packed hyphenation patterns.
 
 - Bump `rendering_version` for shaping or layout changes not covered by CREngine's formatting version. The comments in that file list what each version changed.
 - A cache with an older or missing policy keeps its parsed DOM and Kobalt markers, then rebuilds styles and pagination once. Saving records the current policy.
 - The optional `kobalt.shaping.text.250000` property stores the bounded text count used to choose fast shaping. A cache without it computes the count once.
+- The optional `kobalt.body.font.urem256` property stores the size of the book's body text in 256ths of the default font, for Normalize body text size. Only a document opened with the rule on writes it. A cache without it measures the size once, which needs one extra style pass. Zero means that the part of the book in the cache has no body size.
 - The render context also includes the side allowance each paragraph can use for hanging punctuation and glyph overflow. Two columns with hanging punctuation have a larger allowance. A layout with a different allowance is laid out again.
 
 Parser format changes:
@@ -49,13 +51,17 @@ Parser format changes:
 | 19 | The `object-fit` value in computed styles |
 | 20 | Markers for paragraphs eligible for custom spacing |
 | 21 | Supplementary characters decoded from UTF-16 XHTML, and both values of computed corner radii |
+| 22 | Markers for opening paragraphs after chapter, section and scene breaks |
+| 23 | The book's computed line height in stored styles, for text inside floats |
+| 24 | Leading image markers that omit body padding before a forced page break |
+| 25 | Separate EPUB head stylesheets in source order, with their media conditions |
 
-Older parsed caches add the optional page-note markers for labeled Gutenberg note paragraphs on opening. Source text, IDs and positions do not change.
+On opening an older parsed cache, Kobalt updates the optional Gutenberg page-note markers to version 2. Lists and block quotes can continue a labeled note. Source text, IDs and positions do not change.
 
 ## Word counts and chapters
 
 - Chapter indices are rebuilt from the parsed TOC for each layout. The 10,000-entry chapter limit changes no format.
-- Books counted before inline flex boxes were handled are recounted from the parsed document.
+- Each chapter count includes its starting word offset in the source. The offset is stored only when the chapter does not start where the previous counted chapter ends. An uncounted chapter has no offset and stores none. Kobalt recounts older records from the parsed document.
 - Cached word counts are JSON of at most 512 KiB, measured by encoded size. Larger counts stay in memory only.
 - Stored counts with a different number or order of chapter positions are rejected and counted again.
 - Decorative page-spacing records keep prose-gap boundaries and the opening prefix for cache reopening and layout snapshots. A change to them needs a review of both the parser format and the rendering policy.
@@ -107,7 +113,7 @@ Both forms:
 
 - Each tile is PNG data in a `.preview` file. Kobo does not import that extension.
 - The file name is a SHA-256 of the store version `kobalt-preview-1` and everything that decides the pixels: the text sample request and the font inputs, which include the rendering policy.
-- A tile is drawn once at 600 by 480 pixels at 300 PPI, without a book. The grid scales and colors it.
+- The reader draws each tile at 680 by 480 pixels at 300 PPI, without a book. The grid scales and colors it. The sample text is part of the key, so the grid caches previews with and without a heading separately.
 - A saved preset's tile is drawn when it is saved. An example's tile is drawn the first time a grid needs it.
 - Grey tiles are 8-bit palette PNG. Other tiles are RGBA PNG. Both use zlib level 1.
 - Files are replaced atomically. Each is at most 1 MiB and 2,097,152 pixels. The folder is at most 4 MiB. The oldest files go first, never the file just written.

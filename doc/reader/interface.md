@@ -13,7 +13,7 @@ The reader's return control combines the arrow and optically centered title in o
 - Navigate shows the current page and its neighbors above the book-position bar. Tapping outside the thumbnails keeps them visible. In Minimal and Standard, tapping Navigate again closes the Navigate view and leaves the reading menu open. Tapping the middle thumbnail opens that page and closes the controls. Selecting another tab leaves Navigate.
 - Controls > Reading menu > Default menu style lists Minimal (default), Standard, Navigate Mode and Stats Mode, in that order.
   - Minimal keeps the toolbar, tabs and available reading actions. Standard adds the book progress panel.
-  - Navigate Mode and Stats Mode hide their matching tab and show that view whenever the reading menu opens, including after closing Settings. Selecting another tab temporarily replaces the default view.
+  - Navigate Mode and Stats Mode hide their matching tab and show that view whenever the reading menu opens, including after closing Settings. Selecting another tab temporarily replaces the default view. When a return position is available, Stats shows Return to page and its dismiss button above the tabs in portrait. In landscape the buttons sit beside the tabs. The return arrow shows the page or screen number and the chapter title.
   - Explicit thumbnail or pinned-Stats choices from older profiles carry over to this setting.
 - The Standard reading menu shows the current book page, chapter and progress above the tabs. Available reading actions are centered together above the full-width progress track. Chapter breaks mark the track when the book has been paginated. A heavy rule separates the panel from the reading area. Opening another panel hides book progress. To turn it off, check Reading menu progress under Settings > System > Hidden features.
 - Dots mark chapter starts. Minus and plus sit beside the whole-book map and zoom the detailed scrubber out and in around the current or previewed page.
@@ -68,12 +68,13 @@ The reader's return control combines the arrow and optically centered title in o
   - In the light theme on MediaTek Kobo displays, the tabs keep partial refresh when a panel opens, so an unchanged selected tab does not receive a full flashing refresh.
 
 - On Kobo Qt5 and Qt6 builds, the reading menu's status strip shows a Bluetooth icon beside the battery while Bluetooth is powered on.
-  - It indicates that Bluetooth is enabled, not that a remote is connected. A Wi-Fi indicator appears beside Bluetooth only while connected with a positive signal-quality report. It stays hidden while disconnected or when signal quality is unknown or zero.
-  - Radio and signal changes use Nickel notifications without scans or polling. Both indicators are hidden while the reading controls are closed. Nickel controls both radios. Android and desktop do not show these indicators.
+  - The Bluetooth icon is at full strength while a device, such as a page turner, is connected, and dimmed while none is. On Kindle it appears only while a device is connected. A Wi-Fi indicator appears beside Bluetooth while Wi-Fi is on. While connected it shows the reported signal quality, or full signal before the first report. Without a network it shows full signal, dimmed.
+  - Both indicators are hidden while Settings is open, because the Settings heading shows both radios.
+  - Radio and signal changes use Nickel notifications. Bluetooth device changes use the signals of the Bluetooth service that Nickel uses. Neither scans or polls. Both indicators are hidden while the reading controls are closed. Nickel controls both radios. Android and desktop do not show these indicators.
 
 - When Kobo reports a battery change, the menu, visible reading strips and open header and footer previews show the new level and charging state. Plugging or unplugging the reader updates the charging icon even when the percentage stays the same.
 
-- Native Kobo dialogs, including software-update prompts, accept input above the open reader. Closing a native dialog returns input to Kobalt. Sleeping or closing Kobalt restores the dialog's original window state.
+- Native Kobo dialogs, including software-update prompts, accept input above the open reader. Closing a native dialog returns input to Kobalt. Where the firmware lets Kobalt show its reader as a page of Nickel's view stack, the dialogs keep their own place in Nickel's window. Otherwise Kobalt lifts them above its own window, and sleeping or closing Kobalt restores the dialog's original window state.
 
 - Kobalt has one interface, in `src/app/reader/`.
   - Its navigation has Exit Kobalt, Search, Annotate, Bookmarks and Settings at the top, and Chapters, Navigate, Text, Layout, Light and Stats in bottom tabs. Chapters covers the top row with its own Chapters bar and keeps the status strip and the tabs.
@@ -89,21 +90,9 @@ The reader's return control combines the arrow and optically centered title in o
 
 ## Loading screen
 
-- On Kobo, an accepted book opening shows the loading screen at 0% before inspecting the EPUB or validating the whole asset bundle.
-  - The screen draws in Kobalt's interface fonts from its first frame. When Kobalt starts, a worker thread reads only those font files and checks them against the asset manifest.
-  - The first opening then only registers them, and waits if the reading is still running. Later openings reuse the registered fonts. The opening failure dialog is built only when an opening fails. The remaining opening work starts after that screen paints.
-  - Progress updates change the bar without repainting the full loading screen.
+- On Kobo and Tolino, Kobalt shows the cached cover or logo, caption, progress bar and status together before it checks the EPUB. Only a prepared book starts with a centered logo drawn without fonts.
 
-- The loading screen reads an existing cover on a worker as soon as opening begins.
-  - Kobo uses Nickel’s cached cover; Android and desktop use the Library cover. This does not wait for the reader session or the decision to open in Nickel. The cover remains visible during that handoff, including when it arrives after the decision.
-  - The publication cover replaces the cached thumbnail when available. Kobalt’s logo is visible immediately while no cover is available. The cover replaces it as soon as it arrives. A failed cover extraction never clears a cover already shown.
-
-- The loading screen centres its visible group on the screen: from the top of the drawn cover, or of the logo when there is no cover, to the baseline of the status caption.
-  - The cover keeps its own shape. The label, progress bar and caption keep fixed distances from the cover's bottom edge, so a cover that is not 2:3 moves them.
-  - When a cover replaces the logo, the text moves to centre the new group. The back arrow keeps its place. Page formatting takes up most of the opening bar. The bar reaches 100% when the first page is ready to show.
-  - A cached book can skip work and advance more quickly.
-
-- On Kobo, the first loading screen reuses the selected book tile's cover when an unambiguous image is available. Missing or generated tile covers leave the normal loading icon in place. Cover files load on a worker thread. A sharper cover replaces the thumbnail when available, and the image keeps its aspect ratio.
+- The loading screen reserves the same space for a cover or the Kobalt logo. It fits the cover to that area without stretching it. The controls keep their positions when a cover arrives, while the status changes and during a handoff to the built-in reader. Progress updates repaint the bar. The bar reaches 100% after Kobalt builds the reader window, just before the first page appears. See [Opening](opening.md).
 
 ## Screen sizes and orientation
 
@@ -127,8 +116,8 @@ The reader's return control combines the arrow and optically centered title in o
 
 ## Reading status
 
-- In Hybrid, opening the reading menu lets the engine lay out the whole book at the next quiet moment. While pages are being counted, the top status row shows a centered hourglass. The indicator follows the background layout state. When the count finishes, the usual reading time returns if the session is over five minutes.
-- After five minutes, the top menu shows how many whole minutes the book has been open since the last opening. On Kobo, this count includes kernel standby while the reading page remains visible. Putting the reader to sleep or hiding the reading window pauses the count. Closing the book or a USB connection resets it.
+- In Hybrid, opening the reading menu lets the engine lay out the whole book at the next quiet moment. While pages are being counted, the top status row shows an hourglass next to the clock. A book that the parsed-book cache holds shows the hourglass only if loading it takes longer than 2 seconds. The indicator follows the background layout state. When the count finishes, the usual reading time returns if the session is over five minutes.
+- After five minutes of reading, the top menu shows whole minutes for the current session by default. In System > Nitpicks > Reading time in status bar, choose Today to count time across all books since local midnight or Off to hide the message. Hiding Stats also hides the message. By default, opening the reading menu or Settings pauses the count. Turn off Ignore inactive reading time in Nitpicks to include that time. Returning to the reading page resumes it. On Kobo and PocketBook, this count includes kernel standby while the reading page remains visible. Putting the reader to sleep or hiding the reading window pauses the count. Closing the book or entering USB storage mode resets it. Unplugging a charging cable keeps the session running.
 
 ## Battery benchmark
 
@@ -157,13 +146,13 @@ The reader's return control combines the arrow and optically centered title in o
 
 ## Zen Mode
 
-- Settings > Display > Zen Mode gives the reading menu a smaller layout. A lotus icon identifies the row. Its title reads ZEN MODE in the same style as the reading menu’s ZEN mark. It is a global setting and is off by default. Restore appearance defaults turns it off. The rest of Settings stays the same.
+- Settings > Display > Zen Mode gives the reading menu a smaller layout. A lotus icon identifies it in Modes. It is a global setting and is off by default. Restore appearance defaults turns it off. The rest of Settings stays the same.
 
 - The menu shows two centered groups instead of the full-width bars. Each group has rounded outer corners and a heavier rule than the regular bars.
 
 - The top group hangs from the top edge.
   - Its status line shows a ZEN caption on the left and the clock in the center. The caption has the same space to its left as above and below it, and the battery icon the same space to its right.
-  - The battery appears on the right only at 20% or lower. Zen Mode hides the minutes-open count and the Wi-Fi and Bluetooth indicators. A gray divider separates the status line from three cells, the back arrow, Reading stats and Settings.
+  - The battery appears on the right only at 20% or lower. Zen Mode hides the reading-time count and the Wi-Fi and Bluetooth indicators. A gray divider separates the status line from three cells, the back arrow, Reading stats and Settings.
   - The arrow has no label. Its accessible name is Exit Kobalt on Kobo and Library elsewhere.
 
 - Reading stats shows the chart icon with a chevron.
@@ -177,7 +166,7 @@ The reader's return control combines the arrow and optically centered title in o
   - It holds Chapters, Search, Annotate and Bookmarks as tabs in the regular tab style. Annotate turns highlight mode on and off, as the toolbar button does. Bookmarks opens the shared Annotations and Bookmarks list, and a second tap closes it.
   - Annotate appears when Annotations is enabled and Highlighting is set to Toggleable annotation mode. Quick annotation mode starts a highlight by holding a word, so it hides the toggle in both menus. Bookmarks shows when Bookmarks or Annotations is enabled.
   - Without the Bookmarks feature, the tab reads Annotations and shows the note icon, as the toolbar button does. With both features hidden, the group holds Chapters and Search.
-  - Zen Mode does not show Navigate, Text, Layout, Light or Stats, and Default menu style has no effect. It also hides the manual KOSync button and the formatting warning button. Sync now stays in Settings > Sync.
+  - Zen Mode does not show Navigate, Text, Layout, Light or Stats, and Default menu style has no effect. It also hides the manual KOSync button and the top-bar warning buttons. Sync now stays in Settings > Sync.
   - Edge swipes for light still work.
 
 - Bottom cells are at most 214 design pixels wide and top cells at most 250, so the stats have room.
@@ -253,7 +242,7 @@ The reader's return control combines the arrow and optically centered title in o
   - They then show the estimate as soon as every chapter is measured, marked with ~ before the total, and the exact count once the whole book is laid out.
   - Page in book uses the main-text boundaries from the same layout as the exact page count. When a book reopens, its saved total can be exact while a custom main-text boundary still needs layout. The main-text total keeps its ~ until the reader can place both boundaries.
   - Both counts appear without a page turn, and the header and footer refresh only for those two steps. The book percentage stays visible.
-  - Chapter page fields keep showing Calculating… if the estimate cannot identify the complete chapter. This can happen when a chapter spans several files inside the EPUB or when a file contains several chapters.
+  - If the estimate cannot identify the complete chapter, a visible chapter page field starts the full count in the background without waiting for a turn or the menu. This can happen when a chapter spans several files inside the EPUB or when a file contains several chapters.
 
 - Customize header and footer fills the space below the reader status bar. The font button beside Close selects the typeface for both strips and saves the same preference as Settings. Close returns to Layout. The desktop preview toolbar remains available.
 
@@ -317,7 +306,11 @@ The reader's return control combines the arrow and optically centered title in o
 - Android uses its native system keyboard.
 - The desktop development app uses Kobalt’s widget keyboard.
   - Kobalt’s keyboard follows the current light or dark theme and provides letters, numbers, symbols, Shift, Space and Backspace. Keys have rounded corners and thicker outlines.
-  - Shift and Backspace use symbols. On a window narrower than 3.4 inches, the symbol rows of ten keys are as wide as the letter rows; only the punctuation row uses narrower keys.
+  - Shift and Backspace use symbols. On the `123` page, every row fills the keyboard width. The ten-key rows have wider keys than the punctuation row.
   - Backspace sits above the wider submit key, which has a Return symbol beside the current action label. The submit key is black in light mode and white in dark mode, with opposite text and symbol colors. Pressing it reverses those colors.
   - Symbols invert with the keyboard, including pressed keys and selected Shift. Hold a letter to choose an accent or a ligature. Shift also applies to these choices. Release, then tap the choice, or drag onto it and release.
   - Tap another key or press Escape to dismiss the choices. Dictionary and account editors stay above the keyboard.
+  - The layout follows the host's default Qt locale: German uses QWERTZ, French uses AZERTY except in Canada, and Dutch and other languages use QWERTY. Other writing systems and input methods are not implemented.
+  - Tap Shift for one uppercase letter or accented character. Double-tap Shift for Caps Lock; its arrow gains a bar underneath. Tap Shift again to return to lowercase. Space consumes a one-shot Shift. Delete and the symbol page keep the letter case. A new editor starts in lowercase.
+- Hosts that use the widget keyboard call `ui::makeWidgetKeyboard` (`src/ui/controls/keyboard.h`), which implements `KeyboardFactory`. The supplied parent decides placement, the supplied editor receives text, and the controller owns its panel. The editor is a `QLineEdit`, or a `QTextEdit` for text of several lines, such as an annotation note. `setSubmitText` changes the submit label. The panel publishes its bounds so editors stay above it.
+- Kobo uses the native keyboard adapter in `src/hosts/kobo/common/native_keyboard.h` and the selected Nickel adapter. It uses Nickel's `QLineEdit` receiver for single-line editors and its `QTextEdit` receiver for text boxes. With a text field focused, Left and Right move the insertion point. The optional key-repaint hook keeps its rendering compatible with the reader theme.

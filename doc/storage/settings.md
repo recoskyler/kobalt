@@ -1,15 +1,18 @@
 # Settings
 
-`reader-settings.json` holds the global preferences. Its schema is 1.
+The reader saves global preferences in `reader-settings.json` by default. On packaged Kobo builds it uses `.adds/kobalt/userdata/settings.json`. Both use schema 1.
 
 - Settings without a `schema` are older settings. Kobalt upgrades them atomically.
 - Recognized retired keys are converted or removed. Invalid known values use their defaults. Unknown keys are kept.
 - A file with a newer schema blocks writes until profile preparation moves it aside. See [Unusable saved data](database.md#unusable-saved-data).
-- The Reader and the standalone Library share the file. Each applies only its changed fields, on the profile writer. Removing a setting removes its field.
+- The standalone Library saves its `library` object in `reader-settings.json` in the profile directory. On Kobo this is `.adds/kobalt/userdata/reader-settings.json`, separate from the reader settings. On hosts that use the default file, the reader and Library share it.
+- The profile writer applies only changed fields. Removing a setting removes its field.
 - Independent settings and unknown keys survive edits, also inside the `library` object. That object holds the Library view, sort and filter preferences.
-- `config.json` is the small Kobo enable and disable configuration.
+- Kobo keeps `.adds/kobalt/config.json` outside the profile. `enabled` holds Open books automatically in Kobalt. `standalone_mode` controls Standalone Mode. It defaults to off. Saving a change restarts the Kobo to apply it.
 
 Every key below is optional and keeps settings schema 1. Missing or invalid values use the default. Older builds ignore keys they do not know, unless a row says otherwise.
+
+On PocketBook, `pocketbook_standalone_mode` is a Boolean. It defaults to off. It controls whether the Applications tile opens Kobalt’s Library. Changing it takes effect immediately.
 
 Kobo OTA stores the selected channel in `update_channel`. Values are `stable`, `beta` and `nightly`. Missing or invalid values use Beta. `automatic_update_checks` is `true` when Daily is chosen; missing means off. `last_automatic_update_check` holds the local date of the last automatic check, so Kobalt checks at most once a day.
 
@@ -17,17 +20,20 @@ Kobo OTA stores the selected channel in `update_channel`. Values are `stable`, `
 
 | Key | Values | Default | Notes |
 | --- | --- | --- | --- |
-| `ui_theme` | `classic`, `playful`, `notebook`, `custom` | see notes | A missing value selects Playful for the prototype's `playful_theme: true`, Custom for a primary font override or `ui_colorful_icons: true`, and Classic otherwise. Saving replaces the prototype flag and keeps the custom primary typeface. The monospace typeface and the header and footer typeface and weight do not depend on the theme. |
+| `ui_theme` | `classic`, `custom`; also reads legacy `playful` and `notebook` | see notes | `classic` uses the default visual style. `custom` uses the saved visual style. Legacy Playful and Notebook presets retain their appearance. Editing their visual style selects Custom. Missing keys retain the prototype fallbacks. |
 | `ui_icon_style` | `plain`, `tiles`, `rings`, `soft_disc`, `keyline`, `inset_badge` | `plain` | The older `pastel` style selects tiles. |
 | `ui_icon_color` | `default`, `monochrome`, `color`, `nickel_red`, `nickel_blue` | `monochrome` | A missing color uses a previous combined color selection when present. Old colored icons, tiles and rings use Color Variety. |
-| `ui_palette` | `grayscale`, `blue`, `sage`, `sepia` | `grayscale` | Editing a theme preset replaces the saved custom font, weight and icon values together. |
+| `ui_palette` | `grayscale`, `blue`, `sage`, `sepia` | `grayscale` | Applies where the host offers color themes. |
 | `dark_mode` | Boolean | `false` | Dark theme for the reader and its pages. |
 | `ui_font_face` | font name | theme font | Sans-serif interface typeface, used by the Custom theme. This is the primary font override that `ui_theme` checks. At most 512 characters, as for every font key. |
 | `ui_mono_font_face` | font name | theme font | Monospace interface typeface. |
+| `ui_added_weight` | `0`, `2`, `4`, `6`, `8` | `0` | Extra weight for interface text. |
 | `header_footer_font_face` | font name | `NV Jost` | Header and footer typeface. Falls back to IBM Plex Mono if NV Jost is unavailable. |
 | `header_footer_added_weight` | `0`, `2`, `4`, `6`, `8` | `2` | Extra weight for header and footer text. |
 | `sideloaded_fonts_first` | Boolean | `false` | List sideloaded families first in all typeface pickers. |
 | `hide_tab_labels` | Boolean | `false` | The tab bar shows icons only. |
+| `interface_text_size` | `100` to `125` in steps of `5` | platform | Interface text size in percent. Missing uses the platform's size: 125 with Kobo Large Print or a larger system text size, otherwise 100. Applies at once: the reader builds its controls again at the new size. Older builds ignore it and use their own default. |
+| `softer_dividers` | Boolean | `false` | Reduces the contrast of row separators in menus and panels. |
 | `screen_refresh` | `smart`, `1`, `chapter`, `6`, `10`, `20`, `manual` | `smart` | When a page turn flashes the screen. Smart flashes at a chapter start after at least 10 turns. Numbers flash every that many turns. Manually skips scheduled cleanup on page turns. Closing the menu with a tap on the page requests cleanup. |
 | `page_turn_refresh_strength` | `standard`, `strong` | `standard` | On supported MediaTek Kobo displays, Strong uses a whole-screen update in full mode with the normal reading waveform. On supported BOOX devices, it requests GC for the changed reading area. It keeps the selected whole-screen cleanup frequency. |
 | `show_opening_cover` | Boolean | `true` | False shows the Kobalt logo while a book opens or reopens, also at native-reader handoff. Progress and status messages stay visible. |
@@ -37,6 +43,9 @@ Kobo OTA stores the selected channel in `update_channel`. Values are `stable`, `
 | `zen_stats` | Boolean | `false` | Zen Mode shows its reading stats panel. |
 | `edge_light_gestures` | Boolean | `true` | Swipes along the left edge change brightness and along the right edge change warmth. |
 | `show_light_gesture_feedback` | Boolean | `true` | False hides the brightness and warmth popup and its cleanup refresh. `edge_light_gestures` still turns the gestures on or off. |
+| `disable_warmth_swipes` | Boolean | `false` | True disables right-edge warmth swipes. |
+| `brightness_swipe_lowest`, `brightness_swipe_highest` | `0` to `100` | `0`, `100` | Minimum and maximum brightness, in percent, that one left-edge swipe reaches. A swipe starting at or past a limit can go beyond it. The lower limit stays at least 1 below the upper limit, and out-of-range values are clamped. Settings writes only values that differ from the defaults. |
+| `warmth_swipe_lowest`, `warmth_swipe_highest` | `0` to `100` | `0`, `100` | Same limits for right-edge warmth swipes, as a percentage of the warmth range. |
 | `orientation` | `1`, `2`, `4`, `8` | host default | The saved reading orientation. |
 | `auto_rotate` | Boolean | `false` | Follow the orientation sensor. |
 | `locked_orientation` | `0`, `1`, `2`, `4`, `8` | `0` | Zero leaves rotation unlocked. Other values lock that orientation. `orientation` and `auto_rotate` choose the mode that resumes after unlocking. Older builds use their own rotation behavior. |
@@ -53,7 +62,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `default_font_face` | font name | `Libron` | The reading font for books without their own choice. |
 | `serif_font_face`, `sans_font_face`, `monospace_font_face` | font name | empty | Fallbacks for the generic CSS families. Empty keeps the bundled default. |
 | `page_margins` | object | none | `margin_pixels`, `top_margin_pixels` and `bottom_margin_pixels` in 300 PPI pixels, `0` to `120`. The same physical margins apply at every density. |
-| `word_spacing` | `80`, `100`, `120` | `100` | Space width as a percentage of the font's normal space. |
+| `word_spacing` | integer `80`–`120` | `100` | Space width as a percentage of the font's normal space. |
 | `justification_tracking` | `0`, `5`, `15` | `0` | Extra letter spacing allowed in justified text: Normal, Subtle or More. |
 | `widows_orphans` | `publisher`, `avoid`, `allow` | `publisher` | Whether single paragraph lines may sit at a page edge. |
 | `bold_reading` | `off`, `bold` | `off` | Bold Mode. The retired `bionic_reading` key is copied here when `bold_reading` is missing. |
@@ -62,16 +71,20 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `chapter_starts_spread` | Boolean | `false` | A chapter that starts on a new page starts in the first column. |
 | `column_spacing_percent` | `100` to `300` | `150` | Gap between the two columns. |
 | `hanging_punctuation` | Boolean | `false` | Punctuation and line-end hyphens can extend into the margins and the gap between columns. Part of appearance and preview identity. |
-| `inpage_footnotes` | Boolean | `false` | Turns on CREngine page notes for explicit EPUB note markup. Part of appearance identity, reflow and preview snapshots. A change repaginates. Parsed text stays reusable. |
+| `inpage_footnotes` | Boolean | `false` | Turns on CREngine page notes for explicit EPUB note markup. While off, CREngine does not collect footnote links and ignores `-cr-hint: footnote-inpage` in any stylesheet, so table rows and inline boxes taller than a page can break between lines. Part of appearance identity, reflow and preview snapshots. A change repaginates. Parsed text stays reusable. |
 | `vertical_justification` | `off`, `expand`, `center` | `off` | The Boolean of early development builds maps to `expand` or `off`. Needs parser format 6 or later. |
 | `vertical_spacing_scope` | `all`, `protection` | `all` | Used with `vertical_justification`. |
 | `paragraph_spacing` | `-1`, or `0` to `200` | `-1` | `-1` keeps the publisher spacing. Other values set the gap as a percentage of the text size. Needs parser format 7 or later. |
 | `paragraph_indent` | `-1`, or `0` to `300` | `-1` | `-1` keeps the publisher indent. Other values set the first-line indent as a percentage of the text size. `0` removes it. Uses the same paragraph markers as `paragraph_spacing`. |
+| `paragraph_indent_skip_opening` | Boolean | `true` | Skip positive custom indents at recognized chapter, section and scene starts. |
 | `beautifier_initials`, `beautifier_spacing`, `beautifier_indent` | Boolean | `false` | Part of appearance and preview identity. Cached books keep their earlier initial markers until their cache is rebuilt. |
 | `normalize_page_margins`, `reduce_chapter_spacing` | Boolean | `true` | These replaced `avoid_wasteful_styling`. Migration copies its value to each missing rule. |
+| `normalize_wrapper_margins` | Boolean | `false` | Clears the side margins and padding of a `div`, `section`, `article` or `main` block that is the only element in the body. Works only with `normalize_page_margins`. Off in Recommended, on in Full. Part of appearance and layout identity. |
 | `normalize_text_colors` | Boolean | `false` | Sets publisher text to black in light mode and white in dark mode, and clears publisher backgrounds. Part of appearance and preview identity. |
 | `normalize_light_weights` | Boolean | `false` | Uses regular weight for light text in all reading fonts. Part of appearance and layout identity. |
-| `book_normalization_preset` | `recommended`, `full`, `custom` | matching preset | Recommended turns on only the two spacing rules. Full turns on every rule. A missing value selects the preset that matches the saved rules, or Custom. An explicit Custom stays Custom. |
+| `normalize_blank_pages` | Boolean | `false` | Leaves out pages that would show only a margin or padding. Part of appearance and layout identity. |
+| `normalize_body_font_size` | Boolean | `true` | Scales the book so that its body text has the reading size. Part of appearance and layout identity. |
+| `book_normalization_preset` | `recommended`, `full`, `custom` | matching preset | Recommended turns on body text size and the two spacing rules. Full turns on every rule. A missing value selects the preset that matches the saved rules, or Custom. An explicit Custom stays Custom. |
 | `text_presets` | array, at most 8 | 4 bundled examples | See [Text presets](#text-presets). |
 | `new_book_text` | `book`, `last` or a preset `id` | follows `inherit_text_layout` | Kobalt keeps writing `inherit_text_layout` for older builds. |
 | `text_presets_open` | Boolean | `false` | Whether the Text panel shows the preset cards. |
@@ -82,7 +95,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 - Sizes are in half points, so a preset looks the same at every screen density.
 - A preset never stores margins or Styling values.
 - The array order is the order in the Text panel. New custom presets go first. Loading puts custom presets before examples and keeps the order in each group. Use, rename and update do not change the order.
-- A missing array means the four examples. An empty array means the user deleted all presets.
+- A missing array means the built-in examples. An empty array means the user deleted all presets.
 - `id` is at most 64 characters and `name` at most 24. `font_face` is at most 512 characters, and empty means Publisher fonts. `half_points` is 12 to 96.
 - Reading settings writes the cleaned list back to disk when it changes. Cleanup drops entries that break these rules, duplicate IDs and entries after the eighth. Invalid optional values use their defaults. A preset keeps its font name even when that font is unavailable.
 - Books keep their own text values. Changing or deleting a preset never changes a book. The book-state field `text_preset` records the preset last applied; see [Book state](book-state.md).
@@ -110,18 +123,26 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | Key | Values | Default | Notes |
 | --- | --- | --- | --- |
 | `page_navigation` | `taps_and_swipes`, `taps_only`, `swipes_only`, `buttons_only` | `taps_and_swipes` | How pages turn. `buttons_only` needs page buttons; without them the saved value acts as the default. One-handed tap zones turn Taps only and Buttons only into Taps and swipes. |
-| `tap_zones` | `left_right`, `reversed`, `top_bottom`, `one_handed` | `left_right` | Where taps turn pages. The middle zone always opens the menu. |
+| `long_press_duration_ms` | `500`, `750`, `1000`, `1500` | `500` | Time to recognize a long press on the reading page, in milliseconds. |
+| `tap_zones` | `left_right`, `reversed`, `top_bottom`, `one_handed` | `left_right` | Where taps turn pages and where taps open the menu by default. |
+| `menu_gesture` | `tap`, `swipe_up`, `swipe_down`, `tap_or_swipe` | `tap` | How to open the reader menu from the reading page. If this key is missing, the retired `swipe_up_for_menu` Boolean migrates to `swipe_up` when true or `tap` when false. |
 | `navigation_bar_buttons` | `chapters`, `pages` | `chapters` | Whether the jump buttons of the Navigate page bar move by chapter or by page. |
 | `default_menu_view` | `minimal`, `none`, `seek`, `stats` | `minimal` | View shown when the reading menu opens. `none` selects Standard, the former Default style. Older profiles map enabled `pin_stats` to `stats` and enabled `show_navigation_thumbnails` to `seek`. |
-| `annotation_interaction` | `toggle`, `quick` | `toggle` | Toggle: holding text highlights only in Annotate mode, and otherwise looks it up. Quick: holding text always offers highlight, note and lookup, and the Annotate button is hidden. |
+| `annotation_interaction` | `toggle`, `quick` | `toggle` | Toggle: holding text starts a highlight in Annotate mode and looks it up outside that mode. Quick: holding text starts a highlight, and the Annotate button is hidden. |
+| `menu_reading_time` | `session`, `today`, `off` | `session` | Selects the reading menu’s time counter. Off hides only the message. |
+| `ignore_inactive_reading_time` | Boolean | `true` | Pauses Kobalt reading time in the reading menu and Settings. |
+| `immediately_save_highlight` | Boolean | `false` | Saves a new highlight on release in Toggleable or Quick annotation mode. |
 | `minimal_annotation_mode` | Boolean | `false` | Hides the annotation bar. |
 | `marks_sort` | `position`, `newest`, `oldest` | `position` | Shared sort order of the Bookmarks, Annotations and My Words lists. |
 | `button_actions` | object: control ID to `previous`, `next` or `none` | native direction | `page_upper` and `page_lower` name the page buttons by their position as the device is held, so turning the device upside down swaps them. The optional boolean `invert_landscape` swaps page buttons in landscape while reading and defaults to false. Volume IDs name physical buttons. Unknown IDs and values stay when a known button is edited, so a profile can move between devices. |
 | `reverse_page_swipes` | Boolean | `false` | Reverses horizontal page-turn swipes against the page progression. Independent of navigation mode and tap zones. |
 | `tappable_links` | `off`, `footnotes`, `all` | `footnotes` | `off` is shown as Always require long press. |
 | `chapter_groups` | `current`, `all`, `off` | `current` | Whether chapter groups can collapse and which open expanded. Does not change layout, chapter statistics or positions. |
-| `dictionary_font_face` | font name | empty | Empty follows the open book's body font, including its fallback. |
-| `dictionary_font_size` | `80`, `100`, `120`, `140` | `100` | Percent. Applies to definition text only. |
+| `reading_cards_expanded` | Boolean | `false` | Last size used for dictionary lookups and footnotes. False uses an anchored card on supported screens when it fits. True uses the full-width panel. Phones and smaller devices use the full-width panel without changing this value. |
+| `dictionary_font_face` | font name | empty | Dictionary and footnote panel font. Empty follows the open book's body font, including its fallback. |
+| `dictionary_font_size` | `80`, `100`, `120`, `140` | `100` | Percent. Applies to definition and footnote panel text. |
+| `dictionary_alignment` | `default`, `left`, `center`, `right` | `default` | Default follows the source formatting. Applies to dictionary and saved-word definitions and footnote panel text. |
+| `web_search_provider` | `duckduckgo`, `google` | `duckduckgo` | Provider for Search the Web in dictionary lookups. DuckDuckGo opens Lite. |
 | `save_looked_up_words` | Boolean | `true` | Invalid values are removed. See [Saved words](annotations.md#saved-words). |
 | `session_timeout_minutes` | `15`, `60`, `240`, `360`, `720`, `0` | `15` | New session after sleep. `0` is Never. See [Reading sessions](database.md#reading-sessions). |
 
@@ -166,7 +187,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
   - A changed mode reopens the book on the engine worker with fresh source and resource caches. The position and session stay. That opening skips the parsed-book cache but does not delete it.
   - Older builds ignore the key and keep it.
 - `debug_mode` is a Boolean, default false. System > Developer > Debug mode sets it. It shows the Debug tab and lets `rendering_mode` select Fast.
-- `turn_off_wifi_on_open` is a Boolean, default false. It is shown as Smart Wi-Fi power saving. While the feature is disabled, `cleanPreferences` in `src/reading/appearance_settings.cpp` removes the key on every read and write, so the power saver stays off.
+- `turn_off_wifi_on_open` is a Boolean, default false. It is shown as Smart Wi-Fi power saving. While the feature is disabled, `cleanPreferences` in `src/settings/preferences.cpp` removes the key on every read and write, so the power saver stays off.
 
 ## Retired keys
 
@@ -179,6 +200,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `show_link_indicator` | Ignored. A saved value stays in the file. |
 | `playful_theme`, `ui_colorful_icons` | Prototype keys. Read to choose `ui_theme` and `ui_icon_style` when those are missing. |
 | `bionic_reading` | Copied to `bold_reading` when that is missing, then removed. |
+| `slightly_larger_text` | Converted when a reader opens, where the platform's size is known. True becomes `interface_text_size` 115 when that is missing and the platform uses the standard size. Under a larger platform size it chooses no size. Then removed. |
 | `show_header`, `show_footer`, `show_clock`, `show_progress_bar`, `header_text_size`, `footer_text_size` | Converted to a `header_footer` preset, or a Custom layout, when `header_footer` is missing. An explicit Small size with the default layout is saved in `header_footer_text`. Then removed. |
 | `last_header_footer` | Copied to `header_footer` when that is missing, then removed. |
 | `pin_stats`, `show_navigation_thumbnails` | Read to choose `default_menu_view` when that is missing, then removed. |

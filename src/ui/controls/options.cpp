@@ -1,20 +1,38 @@
 #include "options.h"
 #include "icons.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
 #include "ui/style/fonts.h"
-#include "support/qt_font.h"
+#include "ui/style/qt_font.h"
 #include "support/strings.h"
 #include "ui/style/private_text.h"
 #include "panels.h"
 #include "text.h"
 #include <QPainter>
+#include <QPainterPath>
 #include <QResizeEvent>
 #include <QtMath>
 #include <QMouseEvent>
 #include <QPointer>
 
 namespace kobalt::ui {
+void paintCheckBox(QPainter &painter, const QRect &box, bool checked, const QColor &ink,
+                   const QColor &paper)
+{
+    // The tick is drawn for a 48 pixel box and scales with it.
+    const qreal unit = box.width() / qreal(px(48));
+    painter.setPen(QPen(ink, px(2)));
+    painter.setBrush(checked ? ink : paper);
+    painter.drawRect(QRectF(box).adjusted(1, 1, -1, -1));
+    if (!checked)
+        return;
+    painter.setPen(QPen(paper, px(4) * unit, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    QPolygonF check;
+    check << QPointF(box.left() + px(11) * unit, box.top() + px(24) * unit)
+          << QPointF(box.left() + px(21) * unit, box.top() + px(34) * unit)
+          << QPointF(box.left() + px(37) * unit, box.top() + px(14) * unit);
+    painter.drawPolyline(check);
+}
+
 void DescribedOption::mouseReleaseEvent(QMouseEvent *event)
 {
     // Batch Qt's released-state paint with the changes made by clicked.
@@ -59,7 +77,6 @@ void DescribedOption::setPresentation(const Presentation &value)
     appearance = value;
     setMinimumHeight(appearance.minimumRowHeight);
     updateGeometry();
-    placeTitleLabel();
     update();
 }
 
@@ -75,7 +92,6 @@ void DescribedOption::setDescription(const QString &text)
     description = text;
     setAccessibleDescription(text);
     updateGeometry();
-    placeTitleLabel();
     update();
 }
 
@@ -85,7 +101,6 @@ void DescribedOption::setValue(const QString &next, const ValueStyle &style)
         return;
     value = next;
     valueStyle = style;
-    placeTitleLabel();
     update();
 }
 
@@ -113,16 +128,6 @@ void DescribedOption::setPreview(QWidget *widget, QSize size)
     placePreview();
     preview->show();
     updateGeometry();
-    placeTitleLabel();
-    update();
-}
-
-void DescribedOption::setTitleLabel(QLabel *label)
-{
-    titleLabel = label;
-    label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    placeTitleLabel();
-    label->show();
     update();
 }
 
@@ -131,7 +136,6 @@ void DescribedOption::setLeadingIcon(ControlIcon icon, IconBranch branch)
     leadingIcon = int(icon);
     iconBranch = branch;
     updateGeometry();
-    placeTitleLabel();
     update();
 }
 
@@ -229,7 +233,6 @@ void DescribedOption::resizeEvent(QResizeEvent *event)
     QCheckBox::resizeEvent(event);
     setMinimumHeight(heightForWidth(event->size().width()));
     placePreview();
-    placeTitleLabel();
 }
 
 void DescribedOption::placePreview()
@@ -242,7 +245,18 @@ void DescribedOption::placePreview()
 
 bool DescribedOption::hitButton(const QPoint &position) const
 {
-    return rect().contains(position);
+    return !changing && rect().contains(position);
+}
+
+void DescribedOption::setBusy(bool value)
+{
+    if (changing == value)
+        return;
+    changing = value;
+    // A tap that started before the change began must not finish it.
+    if (changing)
+        setDown(false);
+    update();
 }
 
 QRect DescribedOption::labelLine() const
@@ -281,42 +295,11 @@ QFont DescribedOption::labelFont() const
     return labelFont;
 }
 
-void DescribedOption::placeTitleLabel()
-{
-    if (!titleLabel)
-        return;
-    // Placed here, never while painting: a move during a paint asks for a
-    // second paint, which is a second screen update on e-ink.
-    const auto line = labelLine().translated(0, -labelRaise(labelFont()));
-    const auto size = titleLabel->sizeHint();
-    const QRect bounds(line.left(), line.top() + (line.height() - size.height()) / 2, size.width(),
-                       size.height());
-    if (titleLabel->geometry() != bounds)
-        titleLabel->setGeometry(bounds);
-}
-
-bool DescribedOption::event(QEvent *event)
-{
-    const bool handled = QCheckBox::event(event);
-    // A font or theme change can resize the title without resizing the row.
-    // The title posts LayoutRequest here when its own size hint changes.
-    switch (event->type()) {
-    case QEvent::LayoutRequest:
-    case QEvent::FontChange:
-    case QEvent::StyleChange:
-    case QEvent::Polish:
-        placeTitleLabel();
-        break;
-    default:
-        break;
-    }
-    return handled;
-}
-
 void DescribedOption::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    const auto ink = palette().color(QPalette::WindowText);
+    // A disabled option paints all of its contents in the disabled label ink.
+    const auto ink = labelInk(this);
     const auto paper = palette().color(QPalette::Window);
     const QRect labelLine = this->labelLine();
     const int textWidth = labelLine.width(), textLeft = labelLine.left();
@@ -340,8 +323,6 @@ void DescribedOption::paintEvent(QPaintEvent *)
         }
         paintEdges(painter, rect(), edges, dividerColor(this));
     }
-    if (!isEnabled())
-        painter.setOpacity(.45);
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF track = QRectF(box).adjusted(1, 1, -1, -1);
     if (appearance.indicator == Indicator::Radio) {
@@ -355,30 +336,43 @@ void DescribedOption::paintEvent(QPaintEvent *)
             painter.drawEllipse(track.adjusted(inset, inset, -inset, -inset));
         }
     } else if (appearance.indicator == Indicator::Square) {
-        painter.setPen(QPen(ink, px(2)));
-        painter.setBrush(isChecked() ? ink : paper);
-        painter.drawRect(track);
-        if (isChecked()) {
-            painter.setPen(QPen(paper, px(4), Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
-            QPolygonF check;
-            // The tick is drawn for a 48 pixel box and scales with it.
-            check << QPointF(box.left() + px(11), box.top() + px(24))
-                  << QPointF(box.left() + px(21), box.top() + px(34))
-                  << QPointF(box.left() + px(37), box.top() + px(14));
-            painter.drawPolyline(check);
-        }
+        paintCheckBox(painter, box, isChecked(), ink, paper);
     } else {
-        painter.setPen(QPen(ink, metrics::control::border));
-        painter.setBrush(isChecked() ? ink : paper);
         const qreal inset = int(metrics::control::border) / 2.0;
         const QRectF roundedTrack = QRectF(box).adjusted(inset, inset, -inset, -inset);
-        painter.drawRoundedRect(roundedTrack, roundedTrack.height() / 2, roundedTrack.height() / 2);
+        const qreal radius = roundedTrack.height() / 2;
         const int thumbInset = px(6), diameter = box.height() - 2 * thumbInset;
         const int thumbX =
                 isChecked() ? box.right() - thumbInset - diameter + 1 : box.left() + thumbInset;
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(isChecked() ? paper : ink);
-        painter.drawEllipse(QRect(thumbX, box.top() + thumbInset, diameter, diameter));
+        const QRect thumb(thumbX, box.top() + thumbInset, diameter, diameter);
+        if (changing) {
+            // The same diagonal lines and pitch as a dimmed backdrop.
+            QPainterPath shape;
+            shape.addRoundedRect(roundedTrack, radius, radius);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(paper);
+            painter.drawPath(shape);
+            painter.save();
+            painter.setClipPath(shape);
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            painter.setPen(QPen(ink, 1));
+            const int pitch = qMax(1, int(metrics::notice::backdropPitch) / 2);
+            for (int x = box.left() - box.height(); x < box.right(); x += pitch)
+                painter.drawLine(x, box.top(), x + box.height(), box.bottom());
+            painter.restore();
+            painter.setPen(QPen(ink, metrics::control::border));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(shape);
+            painter.setBrush(paper);
+            painter.drawEllipse(QRectF(thumb).adjusted(inset, inset, -inset, -inset));
+        } else {
+            painter.setPen(QPen(ink, metrics::control::border));
+            painter.setBrush(isChecked() ? ink : paper);
+            painter.drawRoundedRect(roundedTrack, radius, radius);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(isChecked() ? paper : ink);
+            painter.drawEllipse(thumb);
+        }
     }
     if (leadingIcon >= 0) {
         // The same place as a list action row's icon, balancing its bearings.
@@ -388,7 +382,6 @@ void DescribedOption::paintEvent(QPaintEvent *)
         if (iconBranch != IconBranch::None) {
             const int x = bounds.center().x(), y = bounds.center().y();
             painter.save();
-            painter.setOpacity(1);
             painter.setPen(QPen(dividerColor(this), metrics::control::border));
             if (iconBranch == IconBranch::Parent)
                 painter.drawLine(x, bounds.bottom() + px(6), x, height());
@@ -465,14 +458,13 @@ void DescribedOption::paintEvent(QPaintEvent *)
             paintBattery(painter,
                          QRectF(valueLine.right() + 1 - icon,
                                 valueLine.y() + (valueLine.height() - body) / 2.0, width, body),
-                         valueStyle.percent, valueStyle.charging,
-                         palette().color(QPalette::WindowText), palette().color(QPalette::Window));
+                         valueStyle.percent, valueStyle.charging, ink, paper);
         }
         painter.restore();
     }
     if (appearance.wrapLabel && interfaceTextWidth(text(), labelFont) > labelBounds.width())
         drawWrappedInterfaceText(painter, labelBounds, text());
-    else if (!titleLabel) {
+    else {
         const auto label = interfaceTextWidth(text(), labelFont) > labelBounds.width()
                 ? elideInterfaceText(text(), labelFont, labelBounds.width())
                 : text();
@@ -487,7 +479,7 @@ void DescribedOption::paintEvent(QPaintEvent *)
     labelFont.setPixelSize(appearance.descriptionPixels);
     labelFont.setItalic(false);
     painter.setFont(labelFont);
-    painter.setPen(themeColors(this).secondaryInk);
+    painter.setPen(isEnabled() ? themeColors(this).secondaryInk : ink);
     drawWrappedInterfaceText(
             painter,
             QRect(textLeft, descriptionTop(textWidth) + valueHeight() + textOffset, textWidth,

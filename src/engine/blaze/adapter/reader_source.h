@@ -18,6 +18,10 @@ struct ReaderSource
     int embeddedFonts = -1;
     // -1 before checking the spine for in-page note bodies.
     int hasLinkedPageNotes = -1;
+    // The body text size of the open book in 256ths of the root font, 0 until
+    // a document of the book finds one. Chapters, the whole book and previews
+    // share it, so they lay out the body text at the same size.
+    int bodyFontSize = 0;
     QByteArray bytes;
     std::shared_ptr<ResourceCache> resources;
     QMap<QString, qint64> sizes;
@@ -88,7 +92,9 @@ struct ReaderSource
     QHash<QString, qint64> textWordPrefixes;
     // Whether a linked target exists, checked on demand without loading its
     // chapter. Unknown or interrupted checks are not retained.
-    enum class LinkTarget { Unknown, Missing, Passage, Footnote };
+    enum class LinkTarget { Unknown, Missing, Passage, Footnote, Styled };
+    // Whether a publisher sheet might set a note hint. The engine resolves the cascade.
+    QCache<QString, bool> noteStyles{ 64 };
     static constexpr int maxLinkTargets = 4096;
     QHash<QString, LinkTarget> linkTargets;
 

@@ -6,9 +6,9 @@
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 #include "support/strings.h"
 #include <QDateTime>
 #include <QLocale>
@@ -68,9 +68,7 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
     context->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     passage = new ui::Button(QString(), this);
     passage->setObjectName("wordPagePassage");
-    ui::readerStyle(passage,
-                    ui::styles::outlined() + "QPushButton{" + ui::styles::font(chrome::labelText)
-                            + "}");
+    ui::setLook(passage, ui::looks::outlined().size(chrome::labelText));
     passage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     connect(passage, &QPushButton::clicked, this, [this] {
         if (passageRequested)
@@ -81,18 +79,17 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
     missing->setTextFormat(Qt::PlainText);
     missing->setAlignment(Qt::AlignCenter);
     missing->setWordWrap(true);
-    ui::readerStyle(
-            missing,
-            ui::styles::font(chrome::descriptionText)
-                    + QString("color:palette(placeholder-text);background:transparent;border:%1px dashed palette(mid);")
-                              .arg(int(ui::metrics::control::border)));
+    ui::setTreeLook(missing,
+                    ui::looks::font(chrome::descriptionText)
+                            .captionInk()
+                            .transparent()
+                            .edged(ui::metrics::control::border, ui::Tone::Disabled)
+                            .dashedBorder());
     facts = new ui::InterfaceLabel({}, this);
     facts->setObjectName("wordPageFacts");
     facts->setTextFormat(Qt::PlainText);
     facts->setWordWrap(true);
-    ui::readerStyle(facts,
-                    ui::styles::font(chrome::descriptionText)
-                            + "color:palette(placeholder-text);background:transparent;");
+    ui::setTreeLook(facts, ui::looks::font(chrome::descriptionText).captionInk().transparent());
     pager = new ui::PagerBar(this, "wordPage");
     for (auto *button : { backButton, remove, passageCell, pager->previous, pager->next })
         button->setFocusPolicy(Qt::TabFocus);
@@ -104,7 +101,7 @@ WordPage::WordPage(QWidget *parent) : ui::Panel(parent)
         definition->setPage(definition->page() + 1);
         arrange();
     });
-    setFonts({}, {}, 100);
+    setFonts({}, {}, 100, {});
     hide();
 }
 
@@ -121,23 +118,21 @@ QFont WordPage::bookFont(int pixels) const
 // The headword and the sentence use the book's face, as in the dictionary
 // sheet. The definition uses the dictionary font settings.
 void WordPage::setFonts(const QString &family, const QString &definitionFamily,
-                        int definitionPercent)
+                        int definitionPercent, Qt::Alignment definitionAlignment)
 {
     bookFamily = family;
     headword->setFont(bookFont(chrome::titleText));
-    ui::readerStyle(headword,
-                    (family.isEmpty() ? QString()
-                                      : QString("font-family:'%1';font-weight:400;").arg(family))
-                            + ui::styles::font(chrome::titleText) + "background:transparent;");
+    auto headwordLook = ui::looks::font(chrome::titleText).transparent();
+    if (!family.isEmpty())
+        headwordLook.typeface(ui::Face::Named, family).strong(false);
+    ui::setTreeLook(headword, headwordLook);
     context->setFont(bookFont(ui::metrics::search::excerptText));
-    ui::readerStyle(context,
-                    (family.isEmpty() ? QString() : QString("font-family:'%1';").arg(family))
-                            + QString("font-size:%1px;background:transparent;")
-                                      .arg(int(ui::metrics::search::excerptText)));
-    definition->setTextFont(DictionaryPanel::definitionFont(
-            definitionFamily.isEmpty() ? family : definitionFamily, definitionPercent));
-    definition->setMinimumLineHeight(
-            DictionaryPanel::definitionLineHeight(definitionPercent, !definitionFamily.isEmpty()));
+    auto contextLook = ui::looks::font(ui::metrics::search::excerptText).transparent();
+    if (!family.isEmpty())
+        contextLook.typeface(ui::Face::Named, family);
+    ui::setTreeLook(context, contextLook);
+    ReadingCard::setBodyFont(*definition, family, definitionFamily, definitionPercent);
+    definition->setTextAlignment(definitionAlignment);
     // The first line's leading sits above its capitals. Give the last line the
     // same space below, so the definition has even padding in its section.
     const QFontMetrics metrics(definition->textFont());

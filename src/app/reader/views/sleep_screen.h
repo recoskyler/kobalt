@@ -1,6 +1,6 @@
 #pragma once
 
-#include "reading/sleep_screen.h"
+#include "render/sleep_frame.h"
 
 #include <QImage>
 #include <QString>
@@ -14,6 +14,10 @@ namespace kobalt::reader {
 bool sleepViewNeedsImageCleanup(QWidget &view, bool colorDisplay);
 enum class SleepStatus { Sleeping, Charging, Charged, PoweredOff };
 QString sleepStatusText(SleepStatus status);
+// Draw a percentage and icon on the same vertical center. The painter holds the label font.
+void paintSleepBattery(QPainter &painter, const QRect &labelArea, const QString &label,
+                       qreal iconLeft, qreal bodyHeight, int percent, SleepStatus status,
+                       const QColor &ink, const QColor &paper);
 // Keep inverted portrait; fit landscape backdrops into upright portrait without
 // changing the reading page.
 void portraitSleepSnapshot(sleep::Snapshot &snapshot);
@@ -30,9 +34,10 @@ QImage sleepWallpaperBackground(const QImage &wallpaper, QSize size);
 void drawSleepWallpaper(QPainter &painter, const QRect &screen, const QImage &wallpaper);
 // The area a tile covers. It does not depend on the status, so a battery
 // update can repaint and refresh only this area. `place` moves the bookmark
-// to the left or the card to another corner.
+// to the left or the card to another corner. Without `figures`, on Kobalt's
+// logo screen, the bookmark is shorter.
 QRect sleepScreenCardRect(QSize size, bool showRemaining, sleep::Tile tile = sleep::Tile::Card,
-                          sleep::Place place = sleep::Place::Default);
+                          sleep::Place place = sleep::Place::Default, bool figures = true);
 void dimSleepPage(QImage &page, bool dark);
 // Takes ownership of one background and paints in place. The caller
 // releases the completed frame to the host before the device suspends.
@@ -40,12 +45,13 @@ void dimSleepPage(QImage &page, bool dark);
 QImage sleepScreenImage(QImage page, const QString &progress, const QString &remaining, bool dark,
                         int batteryPercent = -1, SleepStatus status = SleepStatus::Sleeping,
                         bool dimPage = true, sleep::Tile tile = sleep::Tile::Card, int percent = -1,
-                        sleep::Place place = sleep::Place::Default);
+                        sleep::Place place = sleep::Place::Default, bool statusOnly = false);
 
 // Draws a tile on any painter, such as a scaled gallery preview.
 void paintSleepTile(QPainter &painter, QSize size, const QString &progress,
                     const QString &remaining, bool dark, int batteryPercent, SleepStatus status,
-                    sleep::Tile tile, int percent, sleep::Place place = sleep::Place::Default);
+                    sleep::Tile tile, int percent, sleep::Place place = sleep::Place::Default,
+                    bool statusOnly = false);
 
 // The chosen design over its backdrop: the cover fitted with black bars, the
 // page or a blank image for designs without a cover. Tiled designs draw the

@@ -2,7 +2,9 @@
 
 The library is the starting screen on Android and in the desktop app.
 
-- It shows books in the folders the user adds and books opened individually, including external Open With requests. Closing a book returns to the library. There is no separate intro screen. Kobo has no library; Nickel shows the books there.
+- It shows books in the folders the user adds and books opened individually, including external Open With requests. Closing a book returns to the library. On PocketBook, the Applications tile opens PocketBook integration when Standalone Mode is off. Select Kobalt as the default EPUB reader to open books from PocketBook, or turn on Standalone Mode to browse Kobalt’s Library. Select Finish to save the default reader and exit Kobalt. Select Continue for Standalone Mode to open Kobalt’s Library. Standalone Mode keeps the current EPUB association. Open More > PocketBook integration in Kobalt’s Library to switch back to the PocketBook Library. To restore the previous EPUB readers, turn off Use Kobalt as the default EPUB reader in the reader’s System settings. An EPUB selected in PocketBook Home or Library opens directly in the reader in either mode. Closing that book exits to PocketBook. On Kobo the library appears only in [Standalone Mode](#kobo-standalone-mode); otherwise Nickel shows the books.
+
+- In PocketBook Standalone Mode, the Library scans the internal books folder and EPUBs at the root of a mounted SD card (`/mnt/ext2`) and in its subfolders. The scanner skips hidden files, hidden folders and symbolic links. After inserting a card, choose More > Rescan books. Scanning with the card removed keeps its catalog entries.
 
 - On first use, the library header stays visible above a compact empty state with Open a single book and Choose folder. Sorting, view choices and paging stay hidden until books or a folder are added.
 
@@ -61,3 +63,32 @@ The library is the starting screen on Android and in the desktop app.
 - The library follows the reader's dark mode setting.
 
 - On Android, the Qt window and activity both use edge-to-edge layout. The activity reports its surface bounds and visible system-bar and cutout insets together. The Library reserves this space on cold launch as well as after closing a book. Showing or hiding the bars updates the content area even when the screen dimensions stay the same.
+
+## Kobo Standalone Mode
+
+- Standalone Mode makes Kobalt a separate reader on Kobo and Tolino, with its own library, as KOReader is. It is off by default; see [Settings](settings.md) for turning it on. Manage Kobalt in Nickel's More > Settings also turns it on and off.
+
+- Once the Kobalt tab is available, Nickel keeps its own books.
+  - My Books opens every book in the built-in reader, and book menus have no Read with Kobalt.
+  - Kobalt writes no progress, reading sessions or read status to Nickel's database, and Nickel's progress is not copied to Kobalt.
+  - Kobalt does not prepare Nickel's last book in the background at startup, because Nickel's books never open in Kobalt.
+
+- Nickel's navigation bar gets a Kobalt tab before More, with Kobalt's mark drawn on the canvas and in the ink colors of Nickel's icons. Kobalt adds the tab after NickelMenu applies its tab settings, including when More is hidden. If Kobalt cannot add its tab, books can still open in Kobalt from Nickel.
+  - The tab shows a panel as one of Nickel's own pages, as Home and My Books are, between Nickel's status bar and navigation bar. Kobalt pushes it through its own controller, as Nickel pushes its pages, so a USB connect removes it with Nickel's other pages. In Nickel's own fonts and sizes, it shows Kobalt's logo as on its About page, with the wordmark as far below the mark as on the loading screen, says that Kobalt is in Standalone Mode and offers Open Library.
+  - Another tab shows that tab's page again. Nickel's own views, such as its settings, the USB screen and the sleep and power-off view, cover the panel as they cover Home.
+
+- Open Library shows this library as a page of Nickel's view stack, as Nickel shows its own reader. A book opened from the library replaces it inside that page, so opening and closing a book never shows Nickel in between. Nickel's own dialogs and views, such as the USB question and the sleep view, lie over the page as they lie over Nickel's reader. See [Nickel views and display](../nickel-views.md).
+  - A firmware without the functions for that page does not open the library. Firmware 4 and 6 have them.
+  - It lists the EPUB files in the folders on the Kobo storage, and in `.adds/kobalt/books` with its subfolders. Other hidden folders stay out: they hold Kobalt's data, other modifications, Nickel's caches and store files, or deleted files, such as `.Trashes` on a Mac. Store books and the samples that Kobo preloads in `.kobo/kepub` therefore stay in Nickel.
+  - Books that Nickel's database marks as protected stay out.
+  - `.adds/kobalt/books` holds books that only Kobalt shows. Kobalt keeps `.adds/kobalt` out of Nickel's library scan.
+
+- Books open straight from their files. The reader's arrow reads Library and returns there. Closing a book shows the library at once, with one clean refresh, while the book finishes saving. A book chosen meanwhile opens when that ends, and the closed book's progress appears on its cover then. Exit Kobalt, in the library's More menu, returns to the Kobalt tab.
+
+- While the library is open, also with a book open from it, Nickel does not connect to Wi-Fi in the background. Nickel usually connects after every wake and for image downloads, and it can sync on that connection. Kobalt's own connections still work, such as KOSync and a page that opens in the browser. Exit Kobalt ends the hold.
+
+- Kobalt names each book by Nickel's ContentID, a literal `file://` path. Settings, positions, highlights and statistics are therefore the same in both modes.
+
+- Sleep and power-off while the library shows draw the [sleep screen](sleep.md) that Home gets, for the library's most recently opened book instead of Nickel's last-read book. The title, author and progress come from the library, and the full-size cover from the book file, so it also works for books that Nickel does not know. Before the library has opened any book, the sleep screen shows Kobalt's logo with the status bookmark instead of Nickel's last book: black on white while asleep, white on black when powered off. This screen does not follow the sleep style.
+- A book from the library shows its own sleep screen, as in normal mode. USB and power-off close a book from the library and save the library first; sleep keeps it open.
+- While the library shows, Nickel's own dialogs, such as the USB connection question, open above it, as they do above an open book, and Nickel's screen does not draw through it. Sleep goes straight from the library to the sleep screen, and wake straight back.

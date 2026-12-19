@@ -137,21 +137,7 @@ Package readPackage(const QByteArray &bytes)
     return result;
 }
 
-QString packagePath(const QByteArray &container)
-{
-    QXmlStreamReader xml(container);
-    while (!xml.atEnd()) {
-        xml.readNext();
-        if (xml.tokenType() == QXmlStreamReader::DTD
-            || xml.tokenType() == QXmlStreamReader::EntityReference)
-            return {};
-        if (xml.isStartElement() && xml.name() == QStringLiteral("rootfile"))
-            return xml.attributes().value("full-path").toString();
-    }
-    return {};
-}
-
-QImage decodeCover(const QByteArray &bytes)
+QImage decodeCover(const QByteArray &bytes, QSize maxCover)
 {
     QBuffer buffer;
     buffer.setData(bytes);
@@ -161,14 +147,14 @@ QImage decodeCover(const QByteArray &bytes)
     // Refuse images that would need a very large decode buffer.
     if (!size.isValid() || size.width() > 8192 || size.height() > 8192 || size.isEmpty())
         return {};
-    if (size.width() > coverSize.width() || size.height() > coverSize.height())
-        reader.setScaledSize(size.scaled(coverSize, Qt::KeepAspectRatio));
+    if (size.width() > maxCover.width() || size.height() > maxCover.height())
+        reader.setScaledSize(size.scaled(maxCover, Qt::KeepAspectRatio));
     auto image = reader.read();
     return image.isNull() ? QImage() : image.convertToFormat(QImage::Format_RGB32);
 }
 } // namespace
 
-BookMetadata readBookMetadata(QIODevice &source)
+BookMetadata readBookMetadata(QIODevice &source, QSize maxCover)
 {
     BookMetadata metadata;
     Publication publication;
@@ -178,14 +164,14 @@ BookMetadata readBookMetadata(QIODevice &source)
             metadata.result = BookMetadata::Result::Protected;
         return metadata;
     }
-    return readBookMetadata(source, publication);
+    return readBookMetadata(source, publication, maxCover);
 }
 
-BookMetadata readBookMetadata(QIODevice &source, const Publication &publication)
+BookMetadata readBookMetadata(QIODevice &source, const Publication &publication, QSize maxCover)
 {
     BookMetadata metadata;
-    const auto package =
-            packagePath(member(source, publication, "META-INF/container.xml", xmlLimit));
+    const auto package = Publication::packagePath(
+            member(source, publication, "META-INF/container.xml", xmlLimit));
     if (package.isEmpty())
         return metadata;
     const auto document = member(source, publication, package, xmlLimit);
@@ -199,7 +185,7 @@ BookMetadata readBookMetadata(QIODevice &source, const Publication &publication)
     metadata.seriesIndex = parsed.seriesIndex;
     const auto cover = resolve(package, parsed.coverHref);
     if (!cover.isEmpty())
-        metadata.cover = decodeCover(member(source, publication, cover, imageLimit));
+        metadata.cover = decodeCover(member(source, publication, cover, imageLimit), maxCover);
     return metadata;
 }
 } // namespace kobalt::library

@@ -1,6 +1,6 @@
 # Viewport and orientation checks
 
-Label `viewport`. Build `mac-tests`, then run `ctest --preset mac -L viewport` from `platforms/desktop/`. `ctest --preset mac -N -L viewport` lists its tests.
+Label `viewport`. Build `mac-tests`, then run `ctest --preset mac -L viewport` from the repository root. `ctest --preset mac -N -L viewport` lists its tests.
 
 These checks cover manual and sensor orientation, orientation handoff at sleep and close, viewport changes, alternate layouts when rotating, full-width panels, safe areas and the Kobo touch-rotation guard.
 
@@ -16,13 +16,13 @@ Desktop builds are sensorless by default. Configure with `KOBALT_DESKTOP_SENSORS
 
 ## Focused runs and captures
 
-`desktop.viewportChanges` also checks that a page turn does not read the page's text for the transition placeholder and that a rotation does. The gallery's transition scene queues the engine hold after the rotation, so the sample arrives and the reflow waits.
+The transition gallery holds the engine worker and triggers the one-second timer to capture the slow rotation placeholder. The capture does not measure layout time.
 
-Build `kobalt-alternate-layout-tests`, then run `ctest --preset mac -R '^engine.alternate-layout$'` for the alternate-layout check alone. Set `KOBALT_VIEWPORT_VIDEO` to an absolute output directory when you run `desktop.viewportChanges` to capture timestamped PNG frames of the headless desktop window. The recording uses real render timing, and the held-worker check runs after the recording ends.
+Build `kobalt-alternate-layout-tests`, then run `ctest --preset mac -R '^engine.alternate-layout$'` for the alternate-layout check alone. It also rotates a Hybrid book after the whole book is shown, and checks that the return to each viewport stays in the whole book and lays out nothing. Set `KOBALT_VIEWPORT_VIDEO` to an absolute output directory when you run `desktop.viewportChanges` to capture timestamped PNG frames of the headless desktop window. The recording uses real render timing, and the held-worker check runs after the recording ends.
 
 ## Touch rotation
 
-`model.touch-rotation` compiles the production Qt5 input adapter against native Qt, without rebuilding the reader. Its device guard rejects the Clara HD, including firmware 4.38.23828 from [discussion #48](https://github.com/nicoverbruggen/kobalt/discussions/48), and keeps the correction for the Clara BW and Clara Colour. Unaffected devices keep the native transform in all four orientations. The check does not exercise a physical touch controller.
+`model.touch-rotation` compiles the production Qt5 input adapter against native Qt, without rebuilding the reader. Its device guard rejects the Clara HD, including firmware 4.38.23828, and keeps the correction for the Clara BW and Clara Colour. Unaffected devices keep the native transform in all four orientations. The check does not exercise a physical touch controller.
 
 ## Android emulator
 

@@ -2,7 +2,7 @@
 
 ## Profile database
 
-`kobalt.sqlite` is in the profile directory, next to `reader-settings.json` and outside every cache. It stores bookmarks, annotations, book state, the standalone Library catalogue, recent-book metadata, reading speed, reading sessions and saved words. Global settings stay in JSON.
+`kobalt.sqlite` is in the profile directory, outside every cache. On Kobo its path is `.adds/kobalt/userdata/kobalt.sqlite`. It stores bookmarks, annotations, book state, the standalone Library catalogue, recent-book metadata, reading speed, reading sessions and saved words. Global [reader settings](settings.md) stay in JSON.
 
 - The application ID is `KAN1`. The encoding is UTF-8. The schema version is 4, in `PRAGMA user_version`. It does not follow JSON format versions or app releases.
 - Strings are bound as explicit UTF-8 bytes and read back with an explicit length. This keeps embedded NUL characters and a leading U+FEFF with every Qt SQLite provider.
@@ -16,13 +16,13 @@
 | `books`, `lists`, `entries` | Bookmarks and highlights: one row per book, one per list with its revision and size, and one per entry. See [Annotations and words](annotations.md). |
 | `book_state(identity, format, revision, payload)` | One JSON object per book, at most 16 KiB. See [Book state](book-state.md). |
 | `profile_state(name, format, revision, payload)` | App records: `reading-speed`, `last-book` (recent-book metadata), `bookmark-pins:*`, `activity-hidden-books`, `reading-day:*`, `reading-hours:*`. `last-book` can be 256 KiB and `activity-hidden-books` 64 KiB. Other records are at most 16 KiB. |
-| `library_books` | One row per discovered book: source key, folder, metadata, cover file name, timestamps, progress and read status. An unchanged book does not rewrite its row. |
+| `library_books` | One row per discovered book: source key, folder, metadata, cover file name, timestamps, progress and read status. The standalone Library saves changed and removed books by key. Opening a book or saving its progress touches only its row. |
 | `library_folders` | Folder keys, labels and display order. |
 | `reading_sessions` | Reading intervals. See [Reading sessions](#reading-sessions). |
 | `saved_words` | My Words. See [Saved words](annotations.md#saved-words). |
 | `imports(source, digest, record)` | Completed JSON imports. |
 
-- Kobo uses its native library, not the Library tables.
+- On Kobo, Standalone Mode uses the Library tables. In integrated mode, Nickel manages the library.
 - `book_state` and `profile_state` payloads are compact UTF-8 JSON, checked by the app without SQLite JSON extensions. Their record format is 1, apart from the schema version.
 - An unsupported record format, or a malformed or oversized payload, blocks updates.
 - Optional fields, nested values, Unicode and embedded NUL characters survive import and edits.
@@ -43,7 +43,8 @@
 ### Opening
 
 - The connection takes an exclusive lock before its first read and holds it until it closes.
-- Before its first change to the file, opening checks ownership, version, encoding, page size and every table's columns, order, types and primary keys. It also runs SQLite's `quick_check` and `foreign_key_check`.
+- Before its first change to the file, opening checks ownership, version, encoding, page size and every table's columns, order, types and primary keys.
+- The first open in a process runs SQLite's `quick_check` and `foreign_key_check`. Kobo can reuse this result after a clean book close while Kobalt retains profile ownership. A change to the file identity, size or timestamps, or a remaining recovery journal, requires a new scan. Releasing ownership also clears the result. USB export clears the result. A failed profile operation or checkpoint also clears it. Schema migrations run both scans before and after the change.
 - A rejected file keeps its content. Only a log left by a crash is folded into it.
 - Opening refuses a read-only file.
 - The connection requests a 2 MiB page cache and turns off memory mapping. This is not a limit on process memory.
@@ -105,14 +106,14 @@ Android, desktop and Kobo record foreground reading intervals in `reading_sessio
 - Text and positions are at most 4,096 UTF-16 code units each.
 - The book key is the annotation book key. Matching fingerprints share a key. Changed editions stay separate.
 - Android folder books also keep their document-provider key.
-- Indexes cover book and start time, and start time.
+- Indexes cover book and start time, and start time. The first recovery adds a partial index on active sessions, including in existing version-4 profiles. Later recoveries use it to find unfinished intervals.
 - There is no foreign key to annotations or the Library. Removing a book or marking it unread keeps its sessions.
 - Migration creates no rows for reading before sessions existed.
 
 ### Timing
 
 - Duration comes from the reading timer. UTC timestamps give the order and never go backward within an interval.
-- A session starts when a usable reading page shows. Reading menus count. Sleep never counts. There is no inactivity timeout.
+- A session starts when a usable reading page shows. With Ignore inactive reading time enabled (the default), opening the reading menu or Settings pauses local duration within the same session. Returning to the page resumes it. Sleep never counts. There is no inactivity timeout.
 - Sleep or app suspension stops the clock and saves the session without completing it. Repeated sleep or checkpoint notices keep the first sleep boundary.
 - Returning after at least the New session after sleep time (`session_timeout_minutes`; see [Settings](settings.md#controls-navigation-and-dictionaries)) completes the old session at its last observation before sleep and starts a new UUID. Shorter sleeps keep the UUID and timer.
 - A backward clock change does not end a session.
@@ -140,7 +141,7 @@ Android, desktop and Kobo record foreground reading intervals in `reading_sessio
 
 ### Activity records
 
-The Stats caption reads daily totals and session timing on the writer thread. It uses hourly records to distinguish sessions with recorded hours from older sessions that need an estimate. Opening [Activity](../reader/progress.md#activity) also reads full session details, book records and saved-word counts. Daily and hourly totals are format-1 `profile_state` records.
+The Stats caption reads recent days on the writer thread. It reads earlier days while the current streak continues, including unsaved time from the open book. It uses the session start index to find older intervals whose estimated time could reach those dates. If the session has a valid hourly observation on any date, Kobalt skips that estimate. Opening [Activity Overview](../reader/progress.md#activity) reads session counts and book metadata, dates with valid hourly observations, daily totals, book progress and saved-word counts. The first visit to Calendar, Books or Records loads the full history, including positions and hourly amounts. Daily and hourly totals are format-1 `profile_state` records.
 
 - `activity-hidden-books` holds a `books` array of book keys. It is deleted when empty. A missing, damaged or newer record hides nothing and is not rewritten.
 - `reading-day:<ISO date>:<opening UUID>` holds one opening's active milliseconds for one local date. Newer records also hold the book key.
@@ -178,10 +179,11 @@ The Stats caption reads daily totals and session timing on the writer thread. It
 
 ### Diagnostics folders
 
-- Kobo always writes the bounded event log in `diagnostics/` and crash reports in `crash-reporting/`.
-- It writes inspection reports only when `KOBALT_DIAGNOSTICS=1` is set or the profile has a `diagnostics-enabled` file.
-- Older inspection reports and logs move to `migration-backup/diagnostics/`.
-- `active-session.json` and `startup-session` keep their recovery behavior.
+- Kobo writes the bounded event log in `.adds/kobalt/diagnostics/` and crash reports in `.adds/kobalt/crash-reporting/`.
+- At startup, Kobo also copies the firmware's `stack_NN.log` crash and freeze logs into `crash-reporting/` as `firmware-<crash time>-stack_NN.log`. Firmware 4 writes them in `.kobo/`, firmware 6 in `.kobo/logs/stacks/`. Nickel deletes the originals when it uploads analytics. Kobalt keeps the newest 20 copies and at most 1 MiB of each, and leaves the originals.
+- It writes inspection reports only when `KOBALT_DIAGNOSTICS=1` is set or `.adds/kobalt/diagnostics-enabled` exists.
+- During import, older inspection reports and logs found directly in the profile directory move to `migration-backup/diagnostics/` inside that directory.
+- `active-session.json` and `startup-session` stay in `.adds/kobalt/` for recovery.
 - None of these files are reading data.
 
 ## Unusable saved data

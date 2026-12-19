@@ -3,6 +3,7 @@
 #include "storage/record_writer.h"
 #include <QSet>
 #include <QTimer>
+#include <atomic>
 
 namespace kobalt::library {
 // The library a host shows: its index file, the cover folder and the scanner.
@@ -29,7 +30,11 @@ public:
 
     // Lists every folder and reads new and changed books.
     void scan();
+    // Stops a running scan and keeps the books it already read. Waits for
+    // the scan thread, so call it only where no input can arrive.
+    void finishScan();
     void addFolder(const Folder &folder);
+    void addFolders(const QVector<Folder> &folders);
     void removeFolder(const QString &key);
     // Adds a local file opened on its own. Returns false for a file that is
     // not an unprotected EPUB.
@@ -41,17 +46,25 @@ public:
     void setSettings(const Settings &settings);
     void save();
     std::function<void()> changed;
+    // Share a new book's decoded shelf thumbnail before the host opens it.
+    std::function<void(const Book &, const QImage &)> coverAdded;
 
 private:
     QString directory, coverDirectory;
     Index data;
-    QSet<QString> obsoleteCovers, editedBooks, removedFolders;
+    QSet<QString> editedBooks, removedFolders;
+    QHash<QString, quint64> obsoleteCovers;
+    // A replacement write includes every edit since the last successful commit.
+    QHash<QString, quint64> dirtyBooks;
+    quint64 revision = 0, folderRevision = 0, settingsRevision = 0;
+    std::atomic<quint64> savedRevision{ 0 };
     Scanner scanner;
     QTimer saving;
     storage::RecordWriter writer;
     int readCount = 0;
     bool rescan = false;
     bool ready = false;
+    void touchBook(const QString &key);
     void touch();
     void queueSave();
     void retireCover(const QString &name);

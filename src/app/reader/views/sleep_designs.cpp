@@ -1,70 +1,46 @@
 #include "sleep_screen.h"
-
-#include "ui/controls/panels.h"
+#include "sleep_design_style.h"
+#include "render/sleep_paint.h"
 #include "ui/style/fonts.h"
-#include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
-#include "ui/style/rich_text.h"
 #include "ui/style/theme.h"
-#include "support/qt_compat.h"
 #include "support/percentage_text.h"
-
+#include <QJsonObject>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPalette>
-#include <QTextBoundaryFinder>
 #include <QtMath>
-
 #include <cmath>
-#include <functional>
+#include <utility>
 #include <vector>
 
 namespace kobalt::reader {
 namespace {
 using sleep::Design;
-
-// The designs were drawn on the six-inch 1072 × 1448 screen. Their positions
-// and sizes are kept in hundredths of that screen, inside the largest frame
-// of the same shape that fits the screen, so they scale with it as the cover
-// does. x and sizes are hundredths of the frame width, y of its height.
-struct Frame
-{
-    QRectF box;
-    qreal u = 1, v = 1;
-
-    explicit Frame(QSize size)
-    {
-        const QSizeF shape = QSizeF(1072, 1448).scaled(QSizeF(size), Qt::KeepAspectRatio);
-        box = QRectF(
-                QPointF((size.width() - shape.width()) / 2, (size.height() - shape.height()) / 2),
-                shape);
-        u = box.width() / 100;
-        v = box.height() / 100;
-    }
-
-    qreal x(qreal hundredths) const { return box.left() + hundredths * u; }
-
-    qreal y(qreal hundredths) const { return box.top() + hundredths * v; }
-
-    qreal right(qreal hundredths) const { return box.right() - hundredths * u; }
-
-    qreal bottom(qreal hundredths) const { return box.bottom() - hundredths * v; }
-
-    int px(qreal hundredths) const { return qMax(1, qRound(hundredths * u)); }
-};
-
-struct Palette
-{
-    QColor paper, ink, gray, soft;
-};
-
-Palette palette(bool dark)
-{
-    const auto colors = ui::themeColors(dark);
-    return { colors.sleepPaper, colors.ink, dark ? QColor(0x7a7a7a) : QColor(0x9a9a9a),
-             dark ? QColor(0x3a3a3a) : QColor(0xd8d8d8) };
-}
+using sleep_style::baselineText;
+using sleep_style::battery;
+using sleep_style::batteryWidth;
+using sleep_style::Block;
+using sleep_style::block;
+using sleep_style::body;
+using sleep_style::drawBlock;
+using sleep_style::escaped;
+using sleep_style::Frame;
+using sleep_style::inkMiddle;
+using sleep_style::jost;
+using sleep_style::lineHeight;
+using sleep_style::metadata;
+using sleep_style::mono;
+using sleep_style::Palette;
+using sleep_style::palette;
+using sleep_style::paper;
+using sleep_style::ringText;
+using sleep_style::sans;
+using sleep_style::serif;
+using sleep_style::shortened;
+using sleep_style::text;
+using sleep_style::titleBlock;
+using sleep_style::wrapLines;
 
 // Designs that draw the book's cover themselves, on paper.
 bool drawsCover(Design design)
@@ -88,253 +64,6 @@ struct Content
     QString percent() const { return sleepPercentText(shot); }
 };
 
-QFont mono(qreal pixels, qreal spacingEm)
-{
-    QFont font = ui::chromeFont(qMax(1, qRound(pixels)));
-    font.setLetterSpacing(QFont::AbsoluteSpacing, spacingEm * pixels);
-    return font;
-}
-
-QFont sans(qreal pixels)
-{
-    return ui::interfaceFont(qMax(1, qRound(pixels)));
-}
-
-QFont serif(qreal pixels, bool italic = false)
-{
-    return ui::brandFont(qMax(1, qRound(pixels)), italic);
-}
-
-// Jost is one of the bundled book faces; sleepFonts() registers it.
-QFont jost(qreal pixels, bool bold = false)
-{
-    QFont font(QStringLiteral("NV Jost"));
-    font.setPixelSize(qMax(1, qRound(pixels)));
-    font.setBold(bold);
-    return font;
-}
-
-QFont body(const QString &family, qreal pixels)
-{
-    QFont font(family);
-    font.setPixelSize(qMax(1, qRound(pixels)));
-    return font;
-}
-
-void text(QPainter &painter, const QFont &font, const QColor &color, const QRectF &area,
-          const QString &value, Qt::Alignment alignment = Qt::AlignLeft | Qt::AlignVCenter)
-{
-    painter.setFont(font);
-    painter.setPen(color);
-    ui::drawInterfaceText(painter, area.toAlignedRect(), value, alignment);
-}
-
-// Draws one line so its baseline sits at `baseline`, like SVG text.
-void baselineText(QPainter &painter, const QFont &font, const QColor &color, QPointF baseline,
-                  const QString &value, Qt::Alignment horizontal = Qt::AlignHCenter)
-{
-    const int ascent = ui::interfaceLineAscent(font);
-    const int height = ui::interfaceLineHeight(font);
-    const int width = ui::interfaceTextWidth(value, font) + 2;
-    qreal left = baseline.x();
-    if (horizontal & Qt::AlignHCenter)
-        left -= width / 2.0;
-    else if (horizontal & Qt::AlignRight)
-        left -= width;
-    text(painter, font, color, QRectF(left, baseline.y() - ascent, width, height), value,
-         Qt::AlignLeft | Qt::AlignTop);
-}
-
-int lineHeight(const QFont &font)
-{
-    return ui::interfaceLineHeight(font);
-}
-
-// The battery percentage and its icon, as one line. Returns its width.
-qreal batteryWidth(const QFont &font, int percent)
-{
-    const auto label = strings::percentage(percent);
-    const qreal body = font.pixelSize() * 0.75;
-    return ui::interfaceTextWidth(label, font) + font.pixelSize() * 0.35 + ui::batteryWidth(body);
-}
-
-// The middle of the letters of `value`, for a line whose box starts at `top`.
-// Line boxes leave room for descenders, so their middle sits above the ink.
-qreal inkMiddle(const QFont &font, qreal top, const QString &value)
-{
-    return top + ui::interfaceLineAscent(font) + ui::interfaceInkBounds(value, font).center().y();
-}
-
-// The percentage stays on the line's baseline; the icon centres on its digits.
-// `iconFirst` puts the icon on the left.
-void battery(QPainter &painter, const QFont &font, const QColor &ink, const QColor &paper,
-             QPointF leftCentre, int percent, bool charging, bool iconFirst = false)
-{
-    const auto label = strings::percentage(percent);
-    const qreal body = font.pixelSize() * 0.75;
-    const qreal iconWidth = body * int(ui::metrics::panel::batteryBodyWidth)
-            / int(ui::metrics::panel::batteryBodyHeight);
-    const qreal gap = font.pixelSize() * 0.35;
-    const int labelWidth = ui::interfaceTextWidth(label, font);
-    const int height = lineHeight(font);
-    const qreal top = leftCentre.y() - height / 2.0;
-    const qreal labelLeft =
-            iconFirst ? leftCentre.x() + ui::batteryWidth(body) + gap : leftCentre.x();
-    const qreal iconLeft = iconFirst ? leftCentre.x() : leftCentre.x() + labelWidth + gap;
-    text(painter, font, ink, QRectF(labelLeft, top, labelWidth + 2, height), label,
-         Qt::AlignLeft | Qt::AlignTop);
-    const qreal middle = inkMiddle(font, top, label);
-    ui::paintBattery(painter, QRectF(iconLeft, middle - body / 2, iconWidth, body),
-                     percent >= 0 && percent <= 100 ? percent : -1, charging, ink, paper);
-}
-
-// Never split a surrogate pair or a combining sequence when shortening metadata.
-QString shortened(const QString &value, int length)
-{
-    if (length >= value.size())
-        return value;
-    QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, value);
-    boundary.setPosition(qMax(0, length));
-    if (!boundary.isAtBoundary())
-        boundary.toPreviousBoundary();
-    return value.left(qMax(0, boundary.position())).trimmed() + QChar(0x2026);
-}
-
-QString metadata(const QString &value)
-{
-    // Metadata can contain an entire paragraph, or malformed megabytes of text.
-    // Only a small prefix can be visible; bound work before shaping it.
-    return shortened(value.simplified(), 1024);
-}
-
-QString fittedMetadata(const QString &value, const std::function<bool(const QString &)> &fits)
-{
-    const auto clean = metadata(value);
-    if (fits(clean))
-        return clean;
-    int low = 0, high = clean.size();
-    while (low < high) {
-        const int middle = (low + high + 1) / 2;
-        if (fits(shortened(clean, middle)))
-            low = middle;
-        else
-            high = middle - 1;
-    }
-    return shortened(clean, low);
-}
-
-// Breaks `value` at spaces into at most `count` lines of `width`. The last line
-// is cut short with an ellipsis when the text does not fit.
-QStringList wrapLines(const QString &value, const QFont &font, int width, int count)
-{
-    QStringList lines;
-    QString line;
-    const auto words = metadata(value).split(QLatin1Char(' '), qt::skipEmptyParts);
-    for (int index = 0; index < words.size(); ++index) {
-        const auto next = line.isEmpty() ? words[index] : line + QLatin1Char(' ') + words[index];
-        if (line.isEmpty() || ui::interfaceTextWidth(next, font) <= width) {
-            line = next;
-            continue;
-        }
-        if (lines.size() + 1 == count) {
-            line = next;
-            for (++index; index < words.size(); ++index)
-                line += QLatin1Char(' ') + words[index];
-            break;
-        }
-        lines.append(ui::elideInterfaceText(line, font, width));
-        line = words[index];
-    }
-    if (!line.isEmpty())
-        lines.append(ui::elideInterfaceText(line, font, width));
-    return lines;
-}
-
-// Lays out wrapped text, optionally with HTML for an italic title.
-struct Block
-{
-    ui::PrivateRichText layout;
-    int height = 0, width = 0;
-};
-
-std::unique_ptr<Block> block(const QString &html, const QFont &font, qreal width,
-                             qreal lineSpacing = 0)
-{
-    auto result = std::make_unique<Block>();
-    result->layout.setFont(font);
-    result->layout.setHtml(html);
-    result->layout.layout(qMax(1, qRound(width)), 0, qRound(lineSpacing));
-    result->height = result->layout.height();
-    result->width = qMax(1, qRound(width));
-    return result;
-}
-
-void drawBlock(QPainter &painter, const Block &value, QPointF topLeft, const QColor &color)
-{
-    QPalette colors;
-    colors.setColor(QPalette::Text, color);
-    colors.setColor(QPalette::WindowText, color);
-    painter.save();
-    painter.translate(topLeft);
-    const QRectF bounds(0, 0, value.width, value.height);
-    painter.setClipRect(bounds, Qt::IntersectClip);
-    value.layout.draw(painter, bounds, colors);
-    painter.restore();
-}
-
-QString escaped(const QString &value)
-{
-    return value.toHtmlEscaped();
-}
-
-std::unique_ptr<Block> titleBlock(const QString &value, const QFont &font, qreal width,
-                                  qreal height, qreal spacing)
-{
-    const auto fitted = fittedMetadata(value, [&](const QString &candidate) {
-        const auto measured = block(escaped(candidate), font, width, spacing);
-        return measured->height <= height;
-    });
-    return block(escaped(fitted), font, width, spacing);
-}
-
-// Text spread evenly around a circle, starting at nine o'clock and running
-// clockwise over the top, like SVG text on a circular path.
-void ringText(QPainter &painter, const QFont &font, const QColor &color, QPointF centre,
-              qreal radius, qreal length, const QString &value)
-{
-    if (value.isEmpty())
-        return;
-    QVector<int> advances;
-    qreal natural = 0;
-    for (const auto character : value) {
-        advances.append(ui::interfaceTextWidth(QString(character), font));
-        natural += advances.last();
-    }
-    const qreal gap = (length - natural) / value.size();
-    const int ascent = ui::interfaceLineAscent(font);
-    const int height = lineHeight(font);
-    qreal along = gap / 2;
-    painter.setFont(font);
-    painter.setPen(color);
-    for (int index = 0; index < value.size(); ++index) {
-        const qreal middle = along + advances[index] / 2.0;
-        const qreal angle = M_PI + middle / radius;
-        painter.save();
-        painter.translate(centre + QPointF(std::cos(angle), std::sin(angle)) * radius);
-        painter.rotate(qRadiansToDegrees(angle) + 90);
-        ui::drawInterfaceText(painter,
-                              QRect(-advances[index], -ascent, 2 * advances[index] + 2, height),
-                              QString(value[index]), Qt::AlignHCenter | Qt::AlignTop);
-        painter.restore();
-        along += advances[index] + gap;
-    }
-}
-
-void paper(QPainter &painter, QSize size, const Palette &colors)
-{
-    painter.fillRect(QRect(QPoint(), size), colors.paper);
-}
-
 // ---------------------------------------------------------------- A03, A03b
 
 // The line under a seal's figure: READ, or the battery level and icon while
@@ -352,7 +81,7 @@ void sealStatus(QPainter &painter, const QFont &font, const QColor &ink, const Q
     const qreal top = baseline.y() - ui::interfaceLineAscent(plain);
     battery(painter, plain, ink, paper,
             QPointF(baseline.x() - width / 2, top + lineHeight(plain) / 2.0), content.battery,
-            true);
+            content.status);
 }
 
 // The seal sits in a corner of the reader's choice, lower right by default.
@@ -501,7 +230,7 @@ void paintPill(QPainter &painter, const Frame &frame, const Content &content, co
         rule(x);
         x += gap;
         battery(painter, font, colors.ink, colors.paper, QPointF(x, top + height / 2.0),
-                content.battery, true);
+                content.battery, content.status);
     }
 }
 
@@ -520,8 +249,7 @@ QVector<QRect> pillAreas(const Frame &frame, const sleep::Snapshot &shot, QSize 
 struct CaptionLayout
 {
     qreal top = 0, titleTop = 0, detailTop = 0, bottom = 0;
-    // The title's lines sit one font size apart, closer than Instrument
-    // Serif's own line height, so a long title reads as one block.
+    QFont titleFont;
     QStringList title;
     qreal pitch = 0, titleHeight = 0;
 };
@@ -530,8 +258,11 @@ CaptionLayout captionLayout(const Frame &frame, const sleep::Snapshot &shot)
 {
     CaptionLayout layout;
     const qreal width = 84 * frame.u;
-    const QFont titleFont = serif(9 * frame.u);
-    layout.pitch = 9 * frame.u;
+    layout.titleFont = ui::brandFontForText(frame.px(9), shot.details.title);
+    const auto &titleFont = layout.titleFont;
+    // Instrument Serif uses tight leading. Allow the fallback its full line height for accents.
+    layout.pitch = titleFont.family() == QStringLiteral("Instrument Serif") ? 9 * frame.u
+                                                                            : lineHeight(titleFont);
     const int lines = 1 + qMax(0, int((28 * frame.v - lineHeight(titleFont)) / layout.pitch));
     layout.title = wrapLines(shot.details.title, titleFont, qRound(width), lines);
     if (!layout.title.isEmpty())
@@ -593,7 +324,7 @@ void paintCaption(QPainter &painter, const Frame &frame, const Content &content)
             : content.word();
     text(painter, state, white, QRectF(frame.x(8), layout.top, 84 * frame.u, lineHeight(state)),
          heading.toUpper());
-    const QFont title = serif(9 * frame.u);
+    const auto &title = layout.titleFont;
     for (int index = 0; index < layout.title.size(); ++index)
         text(painter, title, white,
              QRectF(frame.x(8), layout.titleTop + index * layout.pitch, 84 * frame.u,
@@ -641,8 +372,9 @@ WidgetsLayout widgetsLayout(const Frame &frame, const sleep::Snapshot &shot)
     const qreal textLeft = left + pad + coverWidth + 4 * u;
     const qreal textWidth = left + width - pad - textLeft;
     const QFont label = mono(1.9 * u, 0.2), author = sans(2.6 * u);
+    const auto titleFont = ui::brandFontForText(frame.px(6.4), shot.details.title);
     layout.title =
-            titleBlock(shot.details.title, serif(6.4 * u), textWidth, 24 * frame.v, 6.4 * u * 1.05);
+            titleBlock(shot.details.title, titleFont, textWidth, 24 * frame.v, 6.4 * u * 1.05);
     const qreal textHeight = lineHeight(label) + 0.6 * frame.v + layout.title->height
             + (shot.details.author.isEmpty() ? 0 : 0.8 * frame.v + lineHeight(author));
     const qreal inner = qMax(coverHeight, textHeight);
@@ -691,7 +423,7 @@ void paintWidgets(QPainter &painter, const Frame &frame, const Content &content,
         const qreal middle = inkMiddle(state, word.top(), content.word());
         const qreal left = word.right() - batteryWidth(level, content.battery);
         battery(painter, level, colors.ink, background, QPointF(left, middle), content.battery,
-                true);
+                content.status);
     }
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
@@ -978,7 +710,7 @@ void paintRing(QPainter &painter, const Frame &frame, const Content &content, QS
         battery(painter, detail, colors.ink, colors.paper,
                 QPointF(frame.box.center().x() - width / 2,
                         frame.bottom(7) - lineHeight(detail) / 2.0),
-                content.battery, true);
+                content.battery, content.status);
     }
 }
 
@@ -1047,7 +779,7 @@ void paintFramed(QPainter &painter, const Frame &frame, const Content &content, 
         const qreal width = batteryWidth(detail, content.battery);
         battery(painter, detail, colors.ink, colors.paper,
                 QPointF(frame.box.center().x() - width / 2, layout.battery.center().y()),
-                content.battery, true);
+                content.battery, content.status);
     }
 }
 
@@ -1145,7 +877,7 @@ void paintLines(QPainter &painter, const Frame &frame, const Content &content, Q
         const QFont plain = mono(2.4 * frame.u, 0);
         const qreal battWidth = batteryWidth(plain, content.battery);
         battery(painter, plain, colors.ink, colors.paper, QPointF(end - battWidth, middle),
-                content.battery, true);
+                content.battery, content.status);
         end -= battWidth + 2 * frame.u;
     }
     painter.fillRect(QRectF(x, middle - 0.125 * frame.u, qMax<qreal>(0, end - x), 0.25 * frame.u),
@@ -1391,7 +1123,7 @@ sleep::Snapshot displaySnapshot(sleep::Snapshot shot)
         shot.coverArea = {};
         shot.coverPath.clear();
     }
-    shot.details.title = metadata(shot.details.title);
+    shot.details.title = metadata(shot.details.title).normalized(QString::NormalizationForm_C);
     shot.details.author = metadata(shot.details.author);
     shot.details.chapter = metadata(shot.details.chapter);
     shot.details.greeting = metadata(shot.details.greeting);
@@ -1439,7 +1171,8 @@ QImage sleepDesignImage(QImage backdrop, const sleep::Snapshot &source, int batt
     if (sleep::tiled(snapshot.design) || backdrop.isNull())
         return sleepScreenImage(std::move(backdrop), snapshot.progress, snapshot.remaining,
                                 snapshot.dark, batteryPercent, status, snapshot.dimPage,
-                                snapshot.tile, snapshot.percent, snapshot.place);
+                                snapshot.tile, snapshot.percent, snapshot.place,
+                                snapshot.statusOnly);
     if (snapshot.dimPage)
         dimSleepPage(backdrop, snapshot.dark);
     {
@@ -1465,7 +1198,7 @@ QVector<QRect> sleepStatusAreas(QSize size, const sleep::Snapshot &source)
         return {};
     if (sleep::tiled(snapshot.design)) {
         const auto area = sleepScreenCardRect(size, !snapshot.remaining.isEmpty(), snapshot.tile,
-                                              snapshot.place);
+                                              snapshot.place, !snapshot.statusOnly);
         return area.isEmpty() ? QVector<QRect>() : QVector<QRect>{ area };
     }
     const Frame frame(size);
@@ -1528,7 +1261,7 @@ QRect repaintSleepStatus(QImage &screen, const QVector<QImage> &underlay,
     if (sleep::tiled(snapshot.design)) {
         screen = sleepScreenImage(std::move(screen), snapshot.progress, snapshot.remaining,
                                   snapshot.dark, batteryPercent, status, false, snapshot.tile,
-                                  snapshot.percent, snapshot.place);
+                                  snapshot.percent, snapshot.place, snapshot.statusOnly);
         return areas.first();
     }
     // Each area is drawn into its own image, starting from the saved backdrop
@@ -1629,7 +1362,8 @@ void paintSleepPreview(QPainter &painter, const QRectF &target, QSize size, cons
     }
     if (sleep::tiled(snapshot.design)) {
         paintSleepTile(painter, size, snapshot.progress, snapshot.remaining, snapshot.dark, -1,
-                       status, snapshot.tile, snapshot.percent, snapshot.place);
+                       status, snapshot.tile, snapshot.percent, snapshot.place,
+                       snapshot.statusOnly);
     } else {
         QImage tileCover;
         if (drawsCover(snapshot.design))

@@ -7,7 +7,7 @@
 #include "ui/style/theme.h"
 #include "dictionaries_page.h"
 #include "ui/style/fonts.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "support/percentage_text.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -51,7 +51,7 @@ public:
     {
         name = new ui::InterfaceLabel(this);
         name->setWordWrap(true);
-        ui::readerStyle(name, ui::styles::font(chrome::labelText) + "background:transparent;");
+        ui::setTreeLook(name, ui::looks::font(chrome::labelText).transparent());
         metadata = new ui::InterfaceLabel(this);
         ui::captionLabel(metadata);
     }
@@ -130,14 +130,9 @@ DictionariesPage::DictionariesPage(QWidget *parent) : QWidget(parent)
     storage->setContentsMargins(chrome::inset, 0, chrome::inset, 0);
     storage->setFixedHeight(metrics::list::headerHeight);
     layout->addWidget(storage);
-    connect(pager->previous, &QPushButton::clicked, this, [this] {
+    pager->onTurn(this, [this](int direction) {
         failedId.clear();
-        page = pager->turnTarget(-1);
-        redraw();
-    });
-    connect(pager->next, &QPushButton::clicked, this, [this] {
-        failedId.clear();
-        page = pager->turnTarget(1);
+        page = pager->turnTarget(direction);
         redraw();
     });
 }
@@ -194,26 +189,22 @@ void DictionariesPage::setStorage(const QHash<QString, qint64> &sizes, qint64 av
     refreshStorage();
 }
 
-void DictionariesPage::setTransfer(const QString &id, qint64 received, qint64 total,
-                                   bool installing)
+void DictionariesPage::setTransfer(const DictionaryTransfer &value)
 {
-    const bool same = transferId == id && receivedBytes == qMax<qint64>(0, received)
-            && totalBytes == qMax<qint64>(0, total) && unpacking == installing;
-    if (same)
+    if (transfer.id == value.id && transfer.completed == value.completed
+        && transfer.total == value.total && transfer.phase == value.phase)
         return;
-    if (!transferId.isEmpty() && id.isEmpty())
-        endedId = transferId;
-    transferId = id;
-    receivedBytes = qMax<qint64>(0, received);
-    totalBytes = qMax<qint64>(0, total);
-    unpacking = installing;
+    if (!transfer.id.isEmpty() && value.id.isEmpty())
+        endedId = transfer.id;
+    transfer = value;
     redraw();
 }
 
 void DictionariesPage::setState(const QSet<QString> &installed, bool busy,
-                                DictionaryDownloadResult result)
+                                DictionaryDownloadResult result, const QSet<QString> &removing)
 {
-    const bool changed = installedIds != installed || working != busy;
+    const bool changed = installedIds != installed || working != busy || removingIds != removing;
+    removingIds = removing;
     const auto previousFailure = failedId;
     installedIds = installed;
     working = busy;
@@ -234,6 +225,8 @@ void DictionariesPage::setState(const QSet<QString> &installed, bool busy,
 void DictionariesPage::dismissConfirmation()
 {
     if (confirmation) {
+        if (wifi)
+            wifi->cancel();
         confirmation->hide();
         confirmation->setObjectName({});
         for (auto *child : confirmation->findChildren<QWidget *>())
@@ -248,12 +241,6 @@ void DictionariesPage::askConfirmation(const DownloadDictionary &entry, bool rem
     failedId.clear();
     if (confirmation)
         return;
-    QWidget *owner = this;
-    for (auto *parent = parentWidget(); parent; parent = parent->parentWidget())
-        if (parent->objectName() == "settingsPanel") {
-            owner = parent->parentWidget();
-            break;
-        }
     auto license = entry.license;
     if (license.startsWith("CC-BY-SA-"))
         license = "CC BY-SA " + license.mid(9);
@@ -265,7 +252,7 @@ void DictionariesPage::askConfirmation(const DownloadDictionary &entry, bool rem
                       .arg(bytes(installedSizes.value(entry.id)))
             : strings::get("dictionaries.download_description").arg(bytes(entry.size), license);
     confirmation = new ui::ChoiceModal(
-            owner,
+            confirmationOwner(),
             { description,
               strings::get(removing ? "dictionaries.remove_title" : "dictionaries.download_title")
                       .arg(entry.name),
@@ -275,9 +262,6 @@ void DictionariesPage::askConfirmation(const DownloadDictionary &entry, bool rem
               prefix + "Confirm" });
     confirmation->setObjectName(prefix);
     auto *dialog = confirmation.data();
-    dialog->dismissed = [this] { dismissConfirmation(); };
-    connect(dialog->secondaryButton(), &QPushButton::clicked, this,
-            [this] { dismissConfirmation(); });
     connect(dialog->primaryButton(), &QPushButton::clicked, this,
             [this, dialog, id = entry.id, removing] {
                 if (confirmation != dialog)
@@ -286,14 +270,87 @@ void DictionariesPage::askConfirmation(const DownloadDictionary &entry, bool rem
                 if (removing) {
                     if (removeRequested)
                         removeRequested(id);
-                } else if (!working && !installedIds.contains(id) && installRequested) {
-                    requestedId = id;
-                    installRequested(id);
+                } else {
+                    startDownload(id);
                 }
             });
+    showConfirmation();
+}
+
+QWidget *DictionariesPage::confirmationOwner()
+{
+    for (auto *parent = parentWidget(); parent; parent = parent->parentWidget())
+        if (parent->objectName() == "settingsPanel")
+            return parent->parentWidget();
+    return this;
+}
+
+void DictionariesPage::showConfirmation()
+{
+    const auto dialog = confirmation;
+    const auto dismiss = [page = QPointer<DictionariesPage>(this), dialog] {
+        if (page && dialog && page->confirmation == dialog)
+            page->dismissConfirmation();
+    };
+    dialog->dismissed = dismiss;
+    connect(dialog->secondaryButton(), &QPushButton::clicked, this, dismiss);
     dialog->show();
     dialog->raise();
     dialog->setFocus();
+}
+
+void DictionariesPage::startDownload(const QString &id)
+{
+    if (working || installedIds.contains(id) || removingIds.contains(id) || !installRequested)
+        return;
+    failedId.clear();
+    requestedId = id;
+    installRequested(id);
+}
+
+void DictionariesPage::offerWifiDownload(const QString &id, std::unique_ptr<SyncNetwork> network)
+{
+    if (!isVisible() || confirmation || working || installedIds.contains(id) || !network
+        || network->connected())
+        return;
+    wifi = std::move(network);
+    confirmation = new ui::ChoiceModal(
+            confirmationOwner(),
+            { strings::get("dictionaries.wifi_description"),
+              strings::get("dictionaries.wifi_title"),
+              {} },
+            { strings::get("common.cancel"), "dictionaryWifiCancel" },
+            { strings::get("dictionaries.wifi_download"), "dictionaryWifiConfirm" });
+    confirmation->setObjectName("dictionaryWifi");
+    const auto dialog = confirmation;
+    const auto current = [page = QPointer<DictionariesPage>(this), dialog] {
+        return page && dialog && page->confirmation == dialog;
+    };
+    connect(dialog->primaryButton(), &QPushButton::clicked, this, [this, dialog, id, current] {
+        if (!current())
+            return;
+        dialog->primaryButton()->setEnabled(false);
+        if (!current())
+            return;
+        dialog->descriptionLabel()->setText(strings::get("kosync.connecting"));
+        if (!current())
+            return;
+        wifi->prepare(true, [this, dialog, id, current](bool ready) {
+            if (!current())
+                return;
+            if (ready) {
+                QPointer<DictionariesPage> guard(this);
+                dismissConfirmation();
+                if (guard)
+                    startDownload(id);
+            } else {
+                dialog->descriptionLabel()->setText(strings::get("dictionaries.wifi_failed"));
+                if (current())
+                    dialog->primaryButton()->setEnabled(true);
+            }
+        });
+    });
+    showConfirmation();
 }
 
 void DictionariesPage::showEvent(QShowEvent *event)
@@ -445,26 +502,28 @@ void DictionariesPage::redraw()
         }
         row->compact = compact;
         row->setTitle(compact ? QString() : entry.name);
-        const bool active = entry.id == transferId, installed = installedIds.contains(entry.id);
+        const bool active = entry.id == transfer.id, installed = installedIds.contains(entry.id);
         row->setCaption(!compact && entry.id == failedId
                                 ? strings::get("dictionaries.download_failed")
                                 : QString());
-        const int percent =
-                totalBytes > 0 ? qBound(0, int(100.0 * receivedBytes / totalBytes), 100) : 0;
+        const int percent = transfer.total > 0
+                ? qBound(0, int(100.0 * transfer.completed / transfer.total), 100)
+                : 0;
+        const auto detail = !active ? bytes(installed ? installedSizes.value(entry.id) : entry.size)
+                : transfer.phase == DictionaryTransfer::Extracting
+                ? strings::get("dictionaries.extracting")
+                : transfer.phase == DictionaryTransfer::Indexing
+                ? strings::get("dictionaries.indexing")
+                : strings::localizedPercent(percent);
         if (compact)
             row->setAccessory(ui::ListRow::None{});
         else
-            row->setAccessory(ui::ListRow::Caption{
-                    active ? strings::localizedPercent(percent)
-                           : bytes(installed ? installedSizes.value(entry.id) : entry.size),
-                    ui::px(180) });
+            row->setAccessory(ui::ListRow::Caption{ detail, ui::px(180) });
         line->name->setText(entry.name);
         line->name->setObjectName(QString("dictionaryName%1").arg(index));
         line->metadata->setObjectName(QString("dictionaryMetadata%1").arg(index));
-        line->metadata->setText(
-                entry.id == failedId ? strings::get("dictionaries.download_failed")
-                        : active     ? strings::localizedPercent(percent)
-                                 : bytes(installed ? installedSizes.value(entry.id) : entry.size));
+        line->metadata->setText(entry.id == failedId ? strings::get("dictionaries.download_failed")
+                                                     : detail);
         if (compact) {
             line->name->ensurePolished();
             line->metadata->ensurePolished();
@@ -494,7 +553,7 @@ void DictionariesPage::redraw()
         if (created) {
             layout->addWidget(action, 0, Qt::AlignVCenter);
             connect(action, &QPushButton::clicked, this, [this, id = entry.id] {
-                const bool active = id == transferId, installed = installedIds.contains(id);
+                const bool active = id == transfer.id, installed = installedIds.contains(id);
                 failedId.clear();
                 if (active) {
                     if (cancelRequested)
@@ -519,14 +578,14 @@ void DictionariesPage::redraw()
         // same outer width as one that is not polished yet. Restyle only when
         // the width changes; restyling polishes the button again.
         if (action->property("action_width").toInt() != actionWidth) {
-            ui::readerStyle(
-                    action,
-                    ui::styles::outlined()
-                            + QString("QPushButton{font-size:%1px;min-height:%2px;max-height:%2px;min-width:%3px;max-width:%3px;padding:0;border:%4px solid palette(window-text);}")
-                                      .arg(int(chrome::labelText))
-                                      .arg(ui::px(66))
-                                      .arg(actionWidth - 2 * int(metrics::control::border))
-                                      .arg(int(metrics::control::border)));
+            const int inner = actionWidth - 2 * int(metrics::control::border);
+            ui::setLook(action,
+                        ui::looks::outlined()
+                                .size(chrome::labelText)
+                                .fixedHeight(ui::px(66))
+                                .widths(inner, inner)
+                                .padded(0)
+                                .edged(metrics::control::border, ui::Tone::Ink));
             action->setFixedSize(actionWidth, ui::px(66));
             action->setProperty("action_width", actionWidth);
         }
@@ -539,21 +598,27 @@ void DictionariesPage::redraw()
                 action->clearIconConfiguration();
         }
         action->setIconSize(QSize(ui::px(28), ui::px(28)));
-        action->setEnabled(installed || active || !working);
+        action->setEnabled(!removingIds.contains(entry.id) && (installed || active || !working));
         layout->activate();
         if (active) {
-            const auto status = unpacking ? strings::get("dictionaries.installing")
-                                          : strings::get("dictionaries.downloading")
-                                                    .arg(bytes(receivedBytes))
-                                                    .arg(bytes(totalBytes));
+            const auto status = transfer.phase == DictionaryTransfer::Downloading
+                    ? strings::get("dictionaries.downloading")
+                              .arg(bytes(transfer.completed))
+                              .arg(bytes(transfer.total))
+                    : detail + " " + strings::localizedPercent(percent);
             action->setToolTip(status);
             action->setAccessibleDescription(status);
             // Use the button's icon slot so progress and Stop share its
             // normal spacing and remain centered together at every text size.
             action->setIcon(
                     transferProgressIcon(percent, action->palette().color(QPalette::WindowText)));
-        } else if (!download) {
-            action->clearIconConfiguration();
+        } else {
+            if (!action->toolTip().isEmpty()) {
+                action->setToolTip({});
+                action->setAccessibleDescription({});
+            }
+            if (!download)
+                action->clearIconConfiguration();
         }
         line->show();
         y += item.height;

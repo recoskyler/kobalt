@@ -7,9 +7,9 @@ Run every command from the repository root on the development Mac, outside the a
 ## Record runs
 
 ```sh
-cmake -DRECORD_BASELINE=ON -P platforms/eval/run.cmake
-cmake -P platforms/eval/run.cmake
-cmake -P platforms/eval/compare.cmake
+cmake -DRECORD_BASELINE=ON -P tools/eval/run.cmake
+cmake -P tools/eval/run.cmake
+cmake -P tools/eval/compare.cmake
 ```
 
 The first command records a baseline. The second command records the current working tree after your changes. The third command compares the newest run with the baseline and prints the path of `report.md`.
@@ -21,21 +21,25 @@ The first command records a baseline. The second command records the current wor
 | `SUBJECT` | `worktree` (default) measures this checkout as it is, including uncommitted changes. A commit, tag or branch name exports that revision with `git archive` into `build/eval/<label>/src` and measures the export. No checkout or branch is created. |
 | `PROFILE` | `quick` (default) runs the light tests, the light screenshot set and three performance processes. `release` runs the full native suite, the full screenshot gallery, five performance processes and the device scenarios when a device runner is set. |
 | `PARTS` | Overrides the profile's parts: `tests`, `screenshots`, `perf`, `device`. |
-| `RUNS` | The number of performance processes. |
+| `RUNS` | The number of performance processes. `0` only exports and builds the subject and records no run. |
+| `SUITE` | Runs only the scenarios of a suite in the scenario file, such as `core`. `KOBALT_PERF_SUITE` in the environment does the same. See [Core performance suite](#core-performance-suite). |
+| `SCENARIOS` | Runs exactly these scenarios of `tools/eval/scenarios.json`, separated by semicolons or commas. |
 | `PATCH` | A patch to apply to an exported revision. It never applies to the working tree. |
 | `DEVICE_RUNNER` | The external device runner. `KOBALT_DEVICE_RUNNER` in the environment does the same. |
 | `DEVICE_TARGETS` | The device builds to measure. The default is `qt5`. |
 | `KEEP_DEVICE` | Passed to the device runner to reuse one prepared device between runs. |
 | `RECORD_BASELINE` | Makes this run the baseline for later comparisons. |
 
-A run builds everything first and measures afterwards, so no build competes with a timing. A part that fails, such as a test, a screenshot scene or a performance process, is recorded in `meta.json` and the run continues, so the report still shows everything else. A run that stops early leaves its directory with a `.partial` suffix as evidence; delete it when you no longer need it. Each run writes `build/eval/<label>/runs/<time>/`. A working-tree label contains the commit and, for a modified tree, a hash of the changes. A run directory holds `meta.json`, `tests.xml` from CTest, `tests.log`, a copy of the screenshots and their manifest, one `perf-<n>.json` for each performance process, and `device-<target>/` for each device target. `build/eval/baseline.json` and `build/eval/latest.json` point at the recorded baseline and the newest run.
+A run builds everything first and measures afterwards, so no build competes with a timing. A part that fails, such as a test, a screenshot scene or a performance process, is recorded in `meta.json` and the run continues, so the report still shows everything else. A run that stops early leaves its directory with a `.partial` suffix as evidence; delete it when you no longer need it. Each run writes `build/eval/<label>/runs/<time>/`, with `-2`, `-3` and so on after the time when an earlier run of the same label started in the same second. A working-tree label contains the commit and, for a modified tree, a hash of the changes. A run directory holds `meta.json`, `tests.xml` from CTest, `tests.log`, a copy of the screenshots and their manifest, one `perf-<n>.json` for each performance process, and `device-<target>/` for each device target. `build/eval/baseline.json` and `build/eval/latest.json` point at the recorded baseline and the newest run.
 
-An exported revision needs its own Mac and performance builds the first time. The export copies the verified dependency archives from the shared [dependency cache](building.md#dependency-cache) and links its screenshot books, so it needs no network. The export builds its dependencies in its own `build/dependency-cache/`, for the Mac and for device builds, so a run never depends on the shared cache. An export of a revision from before the shared cache receives the same archives in its platform build directories. On the measured Mac, configuring and building a new performance directory took about a minute. Remove old exports from `build/eval/` when you no longer need them.
+An exported revision needs its own Mac and performance builds the first time. The export copies the screenshot books. Each run fills in missing dependency and font archives from the [shared cache](building.md#dependency-cache) after verifying their checksums. If configuration failed because an archive was missing, populate the shared cache and rerun the same command. The export keeps its existing build outputs.
+
+The export builds its dependencies in its own `build/dependency-cache/` for Mac and device builds. Revisions from before the shared cache receive the same archives in their platform build directories. On the measured Mac, configuring and building a new performance directory took about a minute. Remove old exports from `build/eval/` when you no longer need them.
 
 ## Compare runs
 
 ```sh
-cmake [-DBASE=baseline] [-DTARGET=latest] -P platforms/eval/compare.cmake
+cmake [-DBASE=baseline] [-DTARGET=latest] -P tools/eval/compare.cmake
 ```
 
 `BASE` and `TARGET` accept `baseline`, `latest`, a label or a run directory. A label selects its newest run other than the target, so the same label on both sides compares its two newest runs. The report goes to `build/eval/compare/<base>__<target>-<run>/`:
@@ -49,13 +53,15 @@ The report compares tests by name. It lists tests that newly fail, newly pass, w
 
 Device comparisons retain failed and skipped scenario outcomes and their reasons, even when they have no timing samples. A previously completed scenario missing from a candidate device run is reported. A run that did not request or collect device results is not treated as missing scenarios.
 
-The report compares screenshots by checksum. For each changed image, it gives the number of changed pixels and their bounding box. Some screens change on every run by design. `platforms/eval/eval.json` lists them with the reason. The About screen shows the source commit and whether the tree is modified. The annotation-export screens show the export time and a temporary path.
+The report compares screenshots by checksum. For each changed image, it gives the number of changed pixels and their bounding box. Some screens change on every run by design. `tools/eval/eval.json` lists them with the reason. The About screen shows the source commit and whether the tree is modified. The annotation-export screens show the export time and a temporary path.
 
-The report compares each timing metric as the median of the process medians. A slow process then counts once, not once per sample. The spread is the median absolute deviation between processes, relative to the median. The verdict is:
+A metric that only one run measured is listed under the table and not compared. The report compares each timing metric as the median of the process medians. A slow process then counts once, not once per sample. The spread is the median absolute deviation between processes, relative to the median. The verdict is:
 
 - `slower` or `faster` when the change exceeds the metric's band and its absolute floor;
 - `noisy` when the change exceeds the band, but the spread of either run is larger than the band and the change is not much larger than that spread;
 - `same` otherwise.
+
+When both runs come from [`quick.cmake`](#core-performance-suite), their processes ran in pairs, and the `Paired change` column gives the median change within a pair and the smallest and largest change of a pair, such as `+4.2% (+2.9% to +6.0%)`. A pair runs one process of each side right after the other, so slow changes of the machine, such as heat, cancel out. The verdict does not use it.
 
 `touched_by` lists the changed files under a metric's source paths. A flagged metric that no changed file touches is reported as unexpected.
 
@@ -67,7 +73,7 @@ On macOS each performance process launched by the preset runs under `taskpolicy 
 
 Only one evaluation runs at a time. `run.cmake` takes the lock `kobalt-load/evaluation.lock` in the Git common directory, so all worktrees of the repository share it. When another evaluation holds the lock, the run prints `Waiting for another evaluation to finish` and continues when the other run ends.
 
-Each Kobo build holds its own lock file in `kobalt-load/builds/` while it runs. This applies to `platforms/kobo/build.sh` and to the `mac-kobo-checks` target. After its own build step, the evaluation waits until these builds end and prints `Waiting for a Kobo build to finish before the measured steps`. A Kobo build that starts while an evaluation runs prints a message and waits until the evaluation ends. The device builds of an evaluation do not wait, because the evaluation started them. To stop a wait, stop the build or the other evaluation.
+Each Kobo build holds its own lock file in `kobalt-load/builds/` while it runs. This applies to `cmake/kobo/build.sh`, the `mac-kobo-checks` target and the whole of `tools/ci/validate.sh`. After its own build step, the evaluation waits until these builds end and prints `Waiting for a Kobo build to finish before the measured steps`. A Kobo build that starts while an evaluation runs prints a message and waits until the evaluation ends. The device builds of an evaluation do not wait, because the evaluation started them. To stop a wait, stop the build or the other evaluation.
 
 The operating system releases each lock when its process ends, so a crashed run or build leaves no lock behind. A lock file that stays on disk without an owner has no effect. The fast check `build.loadLock` covers the evaluation lock, the wait for a registered build and a stale registration in a scratch lock folder, without Docker or a real evaluation.
 
@@ -78,20 +84,20 @@ Other heavy work does not register, for example native test runs, desktop builds
 The default bands in `eval.json` are 15% for micro-benchmarks, 20% for end-to-end scenarios, 25% for device scenarios and 10% for memory. Memory metrics are in KiB and use the `floors_kib` floor; the other metrics use `floors_ms`. Measure the noise on your machine before you rely on them:
 
 ```sh
-cmake -P platforms/eval/run.cmake
-cmake -P platforms/eval/run.cmake
-cmake -DBASE=<label> -DTARGET=latest -DCALIBRATE=ON -P platforms/eval/compare.cmake
+cmake -P tools/eval/run.cmake
+cmake -P tools/eval/run.cmake
+cmake -DBASE=<label> -DTARGET=latest -DCALIBRATE=ON -P tools/eval/compare.cmake
 ```
 
 Both runs must measure the same subject. `CALIBRATE` adds the pair to `build/eval/calibration.json`. Each metric's band allows 1.5 times the largest change seen between same-subject runs, measured as a ratio, and at least 5%. Comparisons use these bands once three pairs are recorded; before that, they use the defaults. Record several pairs, at different times, before you treat a verdict as a gate. The evaluation does not fail a build; it only reports. The one exception is the [resource gate](#resource-gate) with `-DGATE=ON`.
 
 ## Mac performance scenarios
 
-`kobalt-desktop-tests --perf FILE` runs the performance scenarios in one headless process and writes raw samples to `FILE`. `cmake --build --preset mac-perf` builds the RelWithDebInfo directory `build/desktop-mac-perf` and writes `build/desktop-mac-perf/perf/perf.json`. Configure it once with `cmake --preset mac-perf -DCMAKE_PREFIX_PATH="$HOME/Qt/6.11.3/macos"`. The first run downloads the pinned War and Peace edition into `build/screenshot-books/`. `KOBALT_PERF_FILTER` selects scenarios by the start of an identifier. `KOBALT_PERF_REPETITIONS` sets the repetitions; the default is five. `KOBALT_PERF_EVENTS=FILE` keeps the reader's diagnostics events from the run in `FILE`, for audits of a single scenario. Use an absolute path, because the process runs in a temporary folder. The reader rotates its log at 128 KiB, so `FILE` holds only the newest part of a long run. `kobalt-desktop-tests --watch` runs the scenario file in a visible window at real speed and prints each scenario as it starts, so a person can follow the run. It saves no timings. It is the only mode that opens a window, so run it only when someone asked to watch.
+`kobalt-desktop-tests --perf FILE` runs the performance scenarios in one headless process and writes raw samples to `FILE`. `cmake --build --preset mac-perf` builds the RelWithDebInfo directory `build/desktop-mac-perf` and writes `build/desktop-mac-perf/perf/perf.json`. Configure it once with `cmake --preset mac-perf -DCMAKE_PREFIX_PATH="$HOME/Qt/6.11.3/macos"`. The first run downloads the pinned War and Peace edition into `build/screenshot-books/`. `KOBALT_PERF_FILTER` selects scenarios by the start of an identifier. A list separated by commas selects exactly the identifiers it names; end a single identifier with a comma, such as `page.turn,`, to select it without `page.turn.chapter`. A micro-benchmark group, such as `text.`, runs whole when the list names one of its scenarios. `KOBALT_PERF_REPETITIONS` sets the repetitions; the default is five. `KOBALT_PERF_EVENTS=FILE` keeps the reader's diagnostics events from the run in `FILE`, for audits of a single scenario. Use an absolute path, because the process runs in a temporary folder. The reader rotates its log at 128 KiB, so `FILE` holds only the newest part of a long run. `kobalt-desktop-tests --watch` runs the scenario file in a visible window at real speed and prints each scenario as it starts, so a person can follow the run. It saves no timings. It is the only mode that opens a window, so run it only when someone asked to watch.
 
 Micro-benchmarks lay out and draw text with new content in each sample, so the layout cache cannot hide the work: a dictionary entry, a footnote, the AGPL notice, a page draw, a wrapped label and an elided title.
 
-All other scenarios come from `platforms/eval/scenarios.json` and run through the reader's built-in scenario player, in the production desktop window. A scenario names its book, an optional rendering mode (see [Resource gate](#resource-gate)), optional `setup` steps that run once, the `steps` of one sample, `after` steps that tidy up between samples and `teardown` steps that run at the end. Steps press a control by its object name, hold a word or a link found by its text, send a page key, wait for a control to appear or close, wait for the reader to settle, wait for a diagnostics event, let a fixed time pass (`wait_ms`), open or close a book, and remove the disposable caches of a book (`forget`). On a Kobo, `wait_ms` counts real time, including time in standby. The player keeps the device awake for the whole run: Kobalt's `PowerManager::canSuspend` hook answers false, so Nickel's standby does not stretch waits and samples. A kernel wake lock does not work for this, because Nickel reads `/sys/power/wakeup_count` on its GUI thread before each suspend and that read waits while a lock is held, which freezes the reader and the run. A scenario that sets `"standby": true` lets the device suspend while it runs. An event step can require more fields with `where`, such as `{"operation":"wifi-off"}`. With `"earlier": true` it also matches the events that earlier steps of the same sample skipped or passed over, for work that can end before or after the step. With `as`, the sample refers to the matched event by that name, so a sample can keep several events of one kind. A `mark_end` step ends the time since `mark`, so later steps can wait for more events without adding to the sample. A `native-sync` step starts the host's own store sync, as its sync button does, and does not wait for it to end. When a sync from an earlier sample still runs, the step first waits for it to end, at most 5 minutes or the step's `timeout`. A scenario that needs it lists `native-sync` in `needs`; the Mac player skips it. A `{"wifi":"off"}` step turns Wi-Fi off on the host and waits until the radio is down, at most 15 seconds or the step's `timeout`. It does nothing when Wi-Fi is already off. On a Kobo it calls Nickel's `WirelessManager::off()`, the same call that KOSync makes after a sync that it connected for. The call waits on the main thread in its own declared scope, `scenario wifi step`, and is timed as `scenario-wifi-off`, so it is not mistaken for KOSync's `wifi-off`. A host without it skips the scenario; the Mac player is such a host. A `kosync` step sets a KOSync account in memory for the rest of the scenario. Its optional `interval_ms` replaces the time between automatic syncs while reading, so a scenario does not wait 30 seconds for each sync; the saved account is not read or written, and the account ends with the scenario, also after a failure. The reader has settled when its engine has no work queued or running, including drawing the pages beside the current one. A page key sent earlier waits for that drawing or misses the page cache, so a sample would measure the race instead of the turn. A list of names or points in a step takes the next entry in each sample. The sample is a field of a diagnostics event, the time since a `mark` step, or the process's memory from a diagnostics event. The player sends taps and holds through the window system, as real input arrives. After a panel or pop-up closes, the reader ignores a tap where its close cell was for 400 ms. A press step first waits until that guard ends, as a person would, so the guard does not swallow it; the wait comes before the sample. Page keys call the reader directly and skip its filter for page turns less than 200 ms after the last one, so a sample measures the turn and not the filter. It is compiled only into the test executable and into evaluation packages. A check scenario adds steps that compare values instead of timing them; see [Device checks](#device-checks).
+All other scenarios come from `tools/eval/scenarios.json` and run through the reader's built-in scenario player, in the production desktop window. A scenario names its book, an optional rendering mode (see [Resource gate](#resource-gate)), optional `setup` steps that run once, the `steps` of one sample, `after` steps that tidy up between samples and `teardown` steps that run at the end. Steps press a control by its object name, hold a word or a link found by its text, send a page key, wait for a control to appear or close, wait for the reader to settle, wait for a diagnostics event, let a fixed time pass (`wait_ms`), open or close a book, and remove the disposable caches of a book (`forget`). On a Kobo, `wait_ms` counts real time, including time in standby. The player keeps the device awake for the whole run: Kobalt's `PowerManager::canSuspend` hook answers false, so Nickel's standby does not stretch waits and samples. A kernel wake lock does not work for this, because Nickel reads `/sys/power/wakeup_count` on its GUI thread before each suspend and that read waits while a lock is held, which freezes the reader and the run. A scenario that sets `"standby": true` lets the device suspend while it runs. An event step can require more fields with `where`, such as `{"operation":"wifi-off"}`. With `"earlier": true` it also matches the events that earlier steps of the same sample skipped or passed over, for work that can end before or after the step. With `as`, the sample refers to the matched event by that name, so a sample can keep several events of one kind. A `mark_end` step ends the time since `mark`, so later steps can wait for more events without adding to the sample. A `native-sync` step starts the host's own store sync, as its sync button does, and does not wait for it to end. When a sync from an earlier sample still runs, the step first waits for it to end, at most 5 minutes or the step's `timeout`. A scenario that needs it lists `native-sync` in `needs`; the Mac player skips it. A `{"wifi":"off"}` step turns Wi-Fi off on the host and waits until the radio is down, at most 15 seconds or the step's `timeout`. It does nothing when Wi-Fi is already off. On a Kobo it calls Nickel's `WirelessManager::off()`, the same call that KOSync makes after a sync that it connected for. The call waits on the main thread in its own declared scope, `scenario wifi step`, and is timed as `scenario-wifi-off`, so it is not mistaken for KOSync's `wifi-off`. A host without it skips the scenario; the Mac player is such a host. A `kosync` step sets a KOSync account in memory for the rest of the scenario. Its optional `interval_ms` replaces the time between automatic syncs while reading, so a scenario does not wait 30 seconds for each sync; the saved account is not read or written, and the account ends with the scenario, also after a failure. The reader has settled when its engine has no work queued or running, including drawing the pages beside the current one. A page key sent earlier waits for that drawing or misses the page cache, so a sample would measure the race instead of the turn. A list of names or points in a step takes the next entry in each sample. The sample is a field of a diagnostics event, the time since a `mark` step, or the process's memory from a diagnostics event. The player sends taps and holds through the window system, as real input arrives. After a panel or pop-up closes, the reader ignores a tap where its close cell was for 400 ms. A press step first waits until that guard ends, as a person would, so the guard does not swallow it; the wait comes before the sample. Page keys call the reader directly and skip its filter for page turns less than 200 ms after the last one, so a sample measures the turn and not the filter. It is compiled only into the test executable and into evaluation packages. A check scenario adds steps that compare values instead of timing them; see [Device checks](#device-checks).
 
 The scenarios cover book opening and closing, page turns, a page turn back into the previous chapter, the reading menu, a text-size change, long and short dictionary entries, a long footnote, Settings, Acknowledgments, the licence notice and memory use. The word-spacing and tracking scenarios open their Styling sheets and wait for the sample to paint. Their panel-open events use panel styling and include sample_ms for construction and the wait for the rendered sample. Pending sample renders, including cancelled jobs, keep the reader busy until their results reach the GUI thread. They use the benchmark book, a small notes fixture and War and Peace. The `resources.` scenarios measure the CPU time, memory and storage writes of opening, background layout, page turns and closing; see [Resource gate](#resource-gate). On the Mac, a substituted dictionary service gives "set" a long entry and other words a short one, as a real English dictionary does.
 
@@ -99,14 +105,24 @@ The scenarios cover book opening and closing, page turns, a page turn back into 
 
 The `panel.styling.widows` and `panel.styling.page-spacing` scenarios separate entry from prepared previews. The `.entry` timer starts before pressing Styling and ends when the preview has painted, including tab entry and preparation of the requested preview. Its stages also report the modal event and sample wait. The `.prepared` scenario opens and closes the requested sheet once before measuring cached reopening. Compare both metrics; timing only the modal can hide work moved into the tab.
 
-The opt-in `panel.percentage-format`, `panel.stats`, `panel.appearance.text.prepared`, `panel.fonts.reader` and `panel.fonts.header-footer` scenarios time the opening tap until the target widget is visible. The Text scenario waits for the reader to prepare its hidden controls before the tap. Run each scenario in a fresh process to compare first opens.
+On desktop, run `KOBALT_CHAPTER_MODE=2 cmake -DPARTS=perf -DSCENARIOS=loading.first,book.open -DRUNS=7 -P tools/eval/run.cmake` to compare the first Hybrid opening with reopens. Leave `KOBALT_PERF_REPETITIONS` unset. Each process starts with a new profile. The opt-in `loading.first` scenario opens the benchmark book once without a setup open. Its `reader-shown` timer excludes process startup and fixture preparation. Later opens reuse the process. The operating system can cache files across all runs. On Kobo the player starts with a book open, so this scenario cannot measure the first opening there.
 
-`panel-open` events time a panel from the input that opens it until its first paint has finished. They record `total_ms`, the synchronous `open_ms` and `paint_ms`, plus `range_ms` and `lookup_ms` for the dictionary and `details_ms` for a footnote. Settings splits its synchronous part into `build_ms` (building the panel on first use), `prepare_ms`, `fonts_ms` (the font rows), `controls_ms`, `fit_ms` (fitting the rows) and `open_ms`, which is then the reader refresh. `page-turn-painted` records the turn until the page paints. `render_ms` ends when the reader starts to paint: it covers the engine's page and the wait on the GUI thread. `paint_ms` covers the changed area, the paint and the flush. On some screens the flush only queues the update, and the screen composes it on the GUI thread later. That time is not part of the event, but a following input waits for it.
+Set `KOBALT_PERF_FONT_DIRECTORY` to an absolute directory to include sideloaded fonts in desktop player scenarios. Leave it unset for bundled fonts alone. Use the same files on both sides. Check each result for `fixture.sideloaded_font_directory`. A value of `true` means you supplied a directory. It does not confirm that the reader found any usable fonts.
+
+Both revisions need the same scenario and desktop fixture. An older revision can skip `loading.first` and ignore the font directory. In that case, use `PATCH` to apply the benchmark changes from `tools/eval/scenarios.json` and `tests/integration/desktop/desktop_perf.h` to the exported baseline before comparing timings.
+
+The opt-in `panel.percentage-format`, `panel.stats`, `panel.appearance.text.prepared`, `panel.fonts.reader` and `panel.fonts.header-footer` scenarios time the opening tap until the target widget is visible. The Text scenario checks that the reader received its prepared controls before the tap. Run each scenario in a fresh process to compare first opens.
+
+`panel-open` events time a panel from the input that opens it until its first paint has finished. They record `total_ms`, the synchronous `open_ms` and `paint_ms`, plus `range_ms` and `lookup_ms` for the dictionary and `details_ms` for a footnote. Settings splits its synchronous part into `build_ms` (ensuring the Settings panel is attached), `prepare_ms`, `fonts_ms` (the font rows), `controls_ms`, `fit_ms` (fitting the rows) and `open_ms`, which is then the reader refresh. `page-turn-painted` records the turn until the page paints. `render_ms` ends when the reader starts to paint: it covers the engine's page and the wait on the GUI thread. `paint_ms` covers the changed area, the paint and the flush. On some screens the flush only queues the update, and the screen composes it on the GUI thread later. That time is not part of the event, but a following input waits for it.
 
 `reader-shown` times a book opening from the open request until the first reader page has painted. `total_ms` is the sum of four stages:
 
 - `engine_ms`: until the reading engine has laid out the book. On Kobo, `prepare_ms` gives the part before the engine started.
-- `window_ms`: creating and sizing the reader window. `build_ms` is the window's own construction, with one `build_<part>_ms` per part, such as `build_menu_ms`. Settings and the Text and Layout controls are built when they first open, or once the book has settled, so their cost is in that panel's opening time or a `reader-panels-prepare` operation, not in `build_ms`.
+- `window_ms`: creating and sizing the reader window.
+  - `build_ms` is the window's own construction, with one `build_<part>_ms` per part, such as `build_menu_ms`.
+  - The reader prepares panels before showing the first page. The `reader-shown` event reports `upfront` in `panel_preparation`.
+  - `reader-controls-prepare` includes applying the prepared theme and constructing the toolbar, scrubber, Text and Layout controls, hidden panels, and the Display and Zen pages of Settings. The host prepares them when Nickel starts, when the standalone Library loads, or during a direct book opening.
+  - During opening the reader attaches the prepared controls and binds them to the book. The `reader-panel-<name>` operations time panel attachment. `build_panels_ms` includes panel attachment, appearance and Settings binding. `panels_built` counts attached overlay panels at first paint. `widgets` counts widgets in the reader.
 - `wait_ms`: waiting until the window may be shown, for example for a pending sync.
 - `show_ms`: from handing the window over until its page has painted. `theme_ms` is the first theme pass inside it.
 
@@ -115,6 +131,75 @@ The opt-in `panel.percentage-format`, `panel.stats`, `panel.appearance.text.prep
 `sleep_capture_ms` measures the synchronous sleep backdrop capture. `sleep_dispatch_ms` measures handing that backdrop to the platform. Kobo's committed-token lookup and persistence run on a worker and can continue after `book-close`; they are not included in `sync_ms`.
 
 These events do not sync the log to storage, so they do not slow the reader.
+
+## Core performance suite
+
+The core suite answers in a few minutes whether a change makes the main reading paths slower or faster. The `core` entry of `suites` in `tools/eval/scenarios.json` lists its scenarios. They cover opening, pagination, page turns, panels, setting changes, closing and memory, in the benchmark book.
+
+The five scenarios below were added for the suite. They are opt-in, so a run without a filter, such as a release evaluation, runs the same scenarios as before and its memory metrics stay comparable with older runs:
+
+- `contents.panel` times the Contents button until the chapter list shows and the reader has settled. The reader builds the panel on the first open, so the first sample is slower than the others.
+- `contents.jump` times a chapter in the list until Contents has closed and the reader has settled on the page of that chapter.
+- `settings.dark-mode` times the Dark mode option in Settings until the engine has rendered the page in dark mode, the reader reports dark mode and the reader has settled. `render_ms` is the engine's render. No event marks the paint of the dark page, so the sample ends when the reader has settled. Each sample turns dark mode back off afterwards, outside the sample.
+- `settings.text-size` times Apply in the Text size dialog, one step larger, until the reader has rebuilt its controls, Settings is back and the reader has settled. `rebuild_ms` is the `reader-overlay-rebuild` operation. Each sample returns to the previous size afterwards, outside the sample.
+- `book.close.library` times a close until the reader is gone, the host is idle and the Library has painted. `book_close_ms` is the close itself, as in `book.close`, and `library_paint_ms` the Library's paint. The test profile has an empty Library, so the paint is short.
+- App startup is not in the suite. The performance process creates the window before the scenario player starts, so the player cannot time a launch.
+
+### Compare with a base
+
+```sh
+cmake -DBASE=develop -P tools/eval/quick.cmake
+```
+
+`quick.cmake` compares the working tree with a base revision on the core suite:
+
+1. It builds the base and the working tree with `run.cmake -DRUNS=0`. The base is exported once per revision and patch into `build/eval/<label>/src`, so a repeat only builds the working tree, incrementally.
+2. It runs the performance processes in pairs, one base and one target process each, and changes the order from pair to pair. Each process is a `run.cmake` call with `RUNS=1`.
+3. It pools each side's processes into one run, compares the two runs with `compare.cmake` and prints the paired change of each scenario.
+
+| Option | Effect |
+| --- | --- |
+| `BASE` | The base revision. Required. `worktree` measures the working tree on both sides, which shows the noise of each metric on this machine. |
+| `PATCH` | A patch to apply to the exported base. |
+| `TARGET` | `worktree` (default) or a revision. |
+| `TARGET_PATCH` | A patch to apply to an exported target. |
+| `SUITE` | The suite, `core` by default. `KOBALT_PERF_SUITE` in the environment does the same. |
+| `SCENARIOS` | Exactly these scenarios instead of a suite, such as `-DSCENARIOS=page.turn`. |
+| `PAIRS` | The number of process pairs, 3 by default and at least 2. With an odd number the base runs first in one pair more than the target. |
+| `QT_PREFIX` | The Qt SDK, passed to every `run.cmake` call. Needed in a checkout without a configured `mac` or `linux` preset. |
+| `REPETITIONS` | `KOBALT_PERF_REPETITIONS` for every process, 3 by default. |
+
+Both sides run the scenarios that both scenario files have, in the order of the file, so the state that earlier scenarios leave in a process is the same. A scenario that one side does not have is left out on both sides, with a message. A scenario with different steps on the two sides is run, with a warning, because its timings may not mean the same.
+
+Read the printed list first. `+4.2% (+2.9% to +6.0%) (slower)` means that the target took 4.2% longer in the median pair, that the pairs ranged from 2.9% to 6.0% longer, and that the change is beyond the metric's band. A wide range means that one pair disagreed. Judge a change against the noise of its metric. Then read `report.md` for the stages and the resource metrics.
+
+Two comparisons of the same source on the development Mac moved the metrics by these amounts:
+
+| Paired change between same-source runs | Metrics |
+| --- | --- |
+| Under 3% | `book.open`, `book.close`, `book.close.library`, `contents.jump`, `memory.kobalt.reading`, `resources.open.cold`, `resources.layout`, `settings.dark-mode` |
+| Up to about 7% | `settings.text-size`, `panel.dictionary.short`, `contents.panel` and the `cpu_ms` stages of the resource scenarios |
+| 15% to 35% | `page.turn`, `page.turn.chapter`, `panel.settings`, `reflow.font-size` |
+
+- A page turn takes about 0.5 ms on the Mac, below the 1 ms floor of end-to-end metrics, so `page.turn` and `page.turn.chapter` are never flagged there. Use `resources.turn.forward:cpu_ms` and `resources.turn.backward:cpu_ms` for the cost of a turn on the Mac.
+- The wall time of the resource turn scenarios includes their quiet second, so it does not change.
+- For a metric in the noisy group, add pairs, or run `-DBASE=worktree` first to see its noise.
+
+On the development Mac, the core suite takes about 27 seconds per process. A repeat comparison after a one-line change took about 3 minutes: 7 seconds to build and 164 seconds to measure and compare. One scenario, `-DSCENARIOS=page.turn`, took 7 seconds. The first comparison with a new base also exports and builds the base and its dependencies, which took about 4 minutes more.
+
+Linux runs the same command. Every process of a comparison is pinned to the same CPUs, as `run.cmake` pins them; set `KOBALT_PERF_CPUS` to choose them. In the pinned Linux image, in a container on the development Mac, a same-source comparison of the core suite took about 3 minutes. Its noise was larger than on the Mac: up to about 18% for the close scenarios and 8% for `book.open`, `contents.jump` and `contents.panel`.
+
+To run the suite without a comparison, add `-DSUITE=core` to `run.cmake`, or set `KOBALT_PERF_FILTER` to its list for `cmake --build --preset mac-perf`.
+
+### Compare with an older release
+
+An older revision runs its own scenario file and its own player. The player understands a list in `KOBALT_PERF_FILTER` only from the change that added the suite. Pass that change to the base as `PATCH`, with any new scenarios that the base's controls support, copied unchanged. Without it, the base's player matches only the first scenario of the list, and `quick.cmake` stops because a base process did not run the others.
+
+Some events measure less on newer revisions:
+
+- `book.open` and `window_ms` include attaching hidden panels to the book. A standalone Library or Nickel startup can construct the controls before the book opens.
+- `panel.dictionary.short` closes the dictionary by tapping the page on newer revisions, so its steps differ from older ones.
+- `settings.text-size` needs the Text size dialog, and `book.close.library` the `library-page-paint` operation. On a revision without them, leave the two scenarios out of the patch.
 
 ## Resource gate
 
@@ -163,9 +248,9 @@ The report starts with `Resource gate: pass` or `fail`, and its last section lis
 A metric that is `faster`, `lower` or `noisy` does not fail the gate. The report summary names each noisy resource metric. Repeat the measurement with more runs before drawing a conclusion about that metric. Add `-DGATE=ON` to the comparison to make the command fail with the gate:
 
 ```sh
-cmake -DRECORD_BASELINE=ON -P platforms/eval/run.cmake
-cmake -P platforms/eval/run.cmake
-cmake -DGATE=ON -P platforms/eval/compare.cmake
+cmake -DRECORD_BASELINE=ON -P tools/eval/run.cmake
+cmake -P tools/eval/run.cmake
+cmake -DGATE=ON -P tools/eval/compare.cmake
 ```
 
 To measure only the gate, add `KOBALT_PERF_FILTER=resources.` and `-DPARTS=perf` to both runs. The turn scenarios run as a pair: `KOBALT_PERF_FILTER=resources.turn` selects both. The fast check `build.eval-resource-gate` covers the gate with fixed results.
@@ -180,7 +265,7 @@ Limits of the measurement:
 
 ## Device scenarios
 
-A Kobo runs the same scenario file through the same built-in player. `bash platforms/kobo/build.sh qt5-eval` (or `qt6-eval`) builds an evaluation package, `build/kobo-qt5-eval/Kobalt-qt5-eval.zip`. It is the normal package plus:
+A Kobo runs the same scenario file through the same built-in player. `bash cmake/kobo/build.sh qt5-eval` (or `qt6-eval`) builds an evaluation package, `build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip`. It is the normal package plus:
 
 - the scenario player, compiled in;
 - the benchmark book in `kobalt-eval/`, a folder that the library lists;
@@ -196,9 +281,9 @@ On a Kobo, books open from the library. The player can close the first book and 
 To measure a Kobo connected over USB:
 
 ```sh
-bash platforms/kobo/build.sh qt5-eval
-cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -P platforms/kobo/install-eval.cmake
-cmake -DDEVICE=/Volumes/KOBOeReader -DOUTPUT=<run>/device-qt5 -P platforms/kobo/collect-eval.cmake
+bash cmake/kobo/build.sh qt5-eval
+cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -P cmake/kobo/install-eval.cmake
+cmake -DDEVICE=/Volumes/KOBOeReader -DOUTPUT=<run>/device-qt5 -P cmake/kobo/collect-eval.cmake
 ```
 
 The install script warns when the Kobo has no dictionary. Between the two commands, eject the Kobo, let it restart, open ★ Kobalt Benchmark in Kobalt and wait for the run to end. KOSync stays paused while the scenario file is on the Kobo, so the run does not read or send the reading position. Only a scenario with its own `kosync` account syncs, and only with that account. The collect script copies `scenarios.jsonl` and the event log into a run's `device-qt5` folder. `compare.cmake` then reports the device timings like the Mac ones. Device timings compare only with runs on the same model, storage and firmware.
@@ -206,7 +291,7 @@ The install script warns when the Kobo has no dictionary. Between the two comman
 The evaluation can also drive a device through an external runner, a program outside this repository. Pass it with `DEVICE_RUNNER` or `KOBALT_DEVICE_RUNNER`. `run.cmake` builds each target's evaluation package and calls:
 
 ```sh
-<runner> run --package <Kobalt-qt5-eval.zip> --target qt5 --output <run>/device-qt5 [--keep-device <name>]
+<runner> run --package <Kobalt-nickel-qt5-eval.zip> --target qt5 --output <run>/device-qt5 [--keep-device <name>]
 ```
 
 The runner installs the package, opens the test book in Kobalt, waits for the `scenario-run-end` event and copies `scenarios.jsonl` into the output folder. It exits with zero when it wrote the file, even if a scenario failed. The comparator still reads `device.json` from runs recorded by an earlier runner.
@@ -234,21 +319,21 @@ The opt-in `check.` scenarios test what the reader does, not how long it takes. 
 For firmware 4:
 
 ```sh
-bash platforms/kobo/build.sh qt5-eval
-cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=check. -P platforms/kobo/install-eval.cmake
+bash cmake/kobo/build.sh qt5-eval
+cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=check. -P cmake/kobo/install-eval.cmake
 ```
 
-For firmware 5 and 6, use `qt6-eval` and `Kobalt-qt6-eval.zip`. Eject the Kobo, let it restart, open ★ Kobalt Benchmark in Kobalt and wait for the "Benchmark finished" or "Benchmark failed" notice. Then collect the results:
+For firmware 5 and 6, use `qt6-eval` and `Kobalt-nickel-qt6-eval.zip`. Eject the Kobo, let it restart, open ★ Kobalt Benchmark in Kobalt and wait for the "Benchmark finished" or "Benchmark failed" notice. Then collect the results:
 
 ```sh
-cmake -DDEVICE=/Volumes/KOBOeReader -DOUTPUT=build/device-checks/qt5 -P platforms/kobo/collect-eval.cmake
+cmake -DDEVICE=/Volumes/KOBOeReader -DOUTPUT=build/device-checks/qt5 -P cmake/kobo/collect-eval.cmake
 ```
 
 The collect script prints one line for each check scenario, with `pass`, `FAIL` or `skip` and the reason, and then the two manual checks below. In `scenarios.jsonl`, a check scenario has `"kind": "check"` and a `checks` list. Each entry has the name of the check, `pass`, and the `actual` and `expected` values. A check fails when its value does not match within its time limit, when a step fails, or when the main thread is blocked during the check (a `main-thread-blocked` event). After a failure, the scenario still runs its `teardown` to undo its changes. When that fails too, the result has a `cleanup` field with the reason.
 
 The checks change settings, bookmarks and highlights. While the scenario filter starts with `check.`, Kobalt reads and writes the scratch profile `.adds/kobalt/scenarios/profile` instead of the reader's own profile, and `install-eval.cmake` empties it before each run. Kobalt chooses the profile when it loads, so the choice changes only after a restart. To use your own profile again, install the evaluation package without the filter, or remove `.adds/kobalt/scenarios/`, and restart the Kobo. The scratch profile does not cover Nickel: Kobalt still reports the reading position of the benchmark book to Nickel.
 
-The checks are opt-in and take no samples. Runs without the filter, their timings and their comparison are the same as before. On the Mac, `ctest --preset mac -R desktop.deviceChecks` from `platforms/desktop/` runs the same checks through the same player, with a test dictionary and a test front light. It skips `check.rotation`, because the desktop window does not turn.
+The checks are opt-in and take no samples. Runs without the filter, their timings and their comparison are the same as before. On the Mac, `ctest --preset mac -R desktop.deviceChecks` from the repository root runs the same checks through the same player, with a test dictionary and a test front light. It skips `check.rotation`, because the desktop window does not turn.
 
 #### USB and power-off saves
 
@@ -295,7 +380,7 @@ Any step runs only `if` a control shows, or `unless` it shows. `needs` can also 
 The opt-in `reading.` scenarios measure reading on a book of your choice, not on the benchmark book. They use the book entry `opened` in the scenario file, which is marked `"current": true`: it stands for whichever book is open when the run starts. Copy a book to the Kobo, install the package with the filter, restart, and open that book in Kobalt:
 
 ```sh
-cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=reading. -DCHAPTER_VARIANTS=ON -P platforms/kobo/install-eval.cmake
+cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=reading. -DCHAPTER_VARIANTS=ON -P cmake/kobo/install-eval.cmake
 ```
 
 The run then needs no further input. It ends with the usual notice.
@@ -322,15 +407,15 @@ Add `-DREPEAT_SCALE=0.2` to the install command for one sample instead of five, 
 For firmware 4:
 
 ```sh
-bash platforms/kobo/build.sh qt5-eval
-cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=kosync.wifi-off -P platforms/kobo/install-eval.cmake
+bash cmake/kobo/build.sh qt5-eval
+cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=kosync.wifi-off -P cmake/kobo/install-eval.cmake
 ```
 
 For firmware 5 and 6:
 
 ```sh
-bash platforms/kobo/build.sh qt6-eval
-cmake -DPACKAGE=build/kobo-qt6-eval/Kobalt-qt6-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=kosync.wifi-off -P platforms/kobo/install-eval.cmake
+bash cmake/kobo/build.sh qt6-eval
+cmake -DPACKAGE=build/kobo-qt6-eval/Kobalt-nickel-qt6-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=kosync.wifi-off -P cmake/kobo/install-eval.cmake
 ```
 
 Then:
@@ -354,17 +439,17 @@ The scenario contacts the store, so it needs a Kobo that is signed in to a Kobo 
 For firmware 4:
 
 ```sh
-bash platforms/kobo/build.sh qt5-eval
-cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=native-sync.page-turn -P platforms/kobo/install-eval.cmake
+bash cmake/kobo/build.sh qt5-eval
+cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=native-sync.page-turn -P cmake/kobo/install-eval.cmake
 ```
 
-For firmware 5 and 6, use `qt6-eval` and `Kobalt-qt6-eval.zip`. Then eject the Kobo, let it restart, open ★ Kobalt Benchmark in Kobalt and wait for the run to end. Collect the results with `collect-eval.cmake`.
+For firmware 5 and 6, use `qt6-eval` and `Kobalt-nickel-qt6-eval.zip`. Then eject the Kobo, let it restart, open ★ Kobalt Benchmark in Kobalt and wait for the run to end. Collect the results with `collect-eval.cmake`.
 
 If a sample fails with "Nickel did not start a sync", Nickel refused the sync, for example because the battery is low. "No operation-end event" means that Kobalt did not save Nickel's events for one of the two sessions, for example because Nickel's storage was not available.
 
 ## Device reference
 
-`platforms/eval/devices/` keeps benchmark runs from real devices as a reference across devices. [Device benchmarks](device-benchmarks.md) explains the files and compares the devices.
+`tools/eval/devices/` keeps benchmark runs from real devices as a reference across devices. [Device benchmarks](device-benchmarks.md) explains the files and compares the devices.
 
 ## Sleep persistence benchmark
 
@@ -373,19 +458,19 @@ The optional `sleep.close` scenarios compare book exit with the stock screen, th
 Build and install the firmware 4 evaluation package with the filter:
 
 ```sh
-bash platforms/kobo/build.sh qt5-eval
-cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=sleep.close -P platforms/kobo/install-eval.cmake
+bash cmake/kobo/build.sh qt5-eval
+cmake -DPACKAGE=build/kobo-qt5-eval/Kobalt-nickel-qt5-eval.zip -DDEVICE=/Volumes/KOBOeReader -DSCENARIO_FILTER=sleep.close -P cmake/kobo/install-eval.cmake
 ```
 
 Use the actual device mount path. Eject, restart and open ★ Kobalt Benchmark as described above. Collect results with the normal `collect-eval.cmake` command. These scenarios do not run without a filter. The desktop player skips them because it has no Nickel sleep persistence path.
 
-Each trial samples the real `book-close` event, then drains the pending save before reopening. `persistence_kind` distinguishes a cover `reference` from a `png`. Details retain PNG `encode_write_ms`, atomic `commit_ms`, file `bytes`, synchronous `prepare_ms` and `invalidate_ms`, and the remaining `drain_ms` after close. The worker's `token_ms` is split into `token_open_ms`, `token_query_ms` and `token_close_ms`. Worker timings overlap book exit; do not add them to the exit time. A missing or failed custom-screen save fails the trial. Stock has no image write. Home sleep still performs a fresh committed-token check, which this close benchmark does not time.
+Each trial samples the real `book-close` event, then drains the pending save before reopening. `persistence_kind` distinguishes a cover `reference` from a `png`. Details retain PNG `encode_write_ms`, atomic `commit_ms`, file `bytes`, synchronous `prepare_ms` and `invalidate_ms`, and the remaining `drain_ms` after close. Preparation takes the identity and timestamp from Nickel’s selected volume before the worker saves the image. Worker timings overlap book exit; do not add them to the exit time. A missing or failed custom-screen save fails the trial. Stock has no image write. Home sleep reads Nickel’s current selection from memory.
 
 PNG details record the selected codec API and argument. Production uses zlib level 1: modern Qt takes compression argument 11, while Qt 5.2 takes quality 89. Both are lossless. The benchmark does not override compression or write separate test images.
 
 Results retain warmup and measured trials, including failures, in `details`. Warmups are excluded from timing samples. Compare the same device and firmware, and repeat with reversed scenario order to check drift. Test slower SD-backed devices separately before generalizing from eMMC.
 
-From `platforms/desktop/`, run the focused native checks:
+From the repository root, run the focused native checks:
 
 ```sh
 cmake --build --preset mac --target kobalt-sleep-persistence-tests kobalt-scenario-sleep-tests
@@ -394,7 +479,7 @@ ctest --preset mac -R '^platform.(sleep-persistence|scenario-sleep)$'
 
 ## Evaluate a candidate
 
-CI does not run the sanitizer checks, so run them for every candidate that you compare against the previous beta: `KOBALT_NATIVE_SANITIZE=1 bash platforms/ci/native-tests.sh` from the repository root, or the Mac `mac-sanitize` preset from [Desktop memory checks](validation.md#desktop-memory-checks). On the development Mac, the `mac-sanitize` test run takes about 6 minutes after the build. Record the result with the report.
+CI does not run the sanitizer checks, so run them for every candidate that you compare against the previous beta: `KOBALT_NATIVE_SANITIZE=1 bash tools/ci/native-tests.sh` from the repository root, or the Mac `mac-sanitize` preset from [Desktop memory checks](validation.md#desktop-memory-checks). On the development Mac, the `mac-sanitize` test run takes about 6 minutes after the build. Record the result with the report.
 
 Read `report.md` from the top and decide:
 

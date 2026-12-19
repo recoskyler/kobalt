@@ -65,8 +65,9 @@ QVector<ReadingFont> orderedReadingFonts(QVector<ReadingFont> fonts, const QStri
                                    // families also gain KF. Match complete family names, not display
                                    // labels or filenames, and require an available counterpart.
                                    const auto base = font.family.mid(3);
-                                   const bool unprefixed = base == "Libron" || base == "Sourcerer"
-                                           || base == "Cartisse" || base == "Readerly";
+                                   const bool unprefixed = base == "Amaron" || base == "Libron"
+                                           || base == "Sourcerer" || base == "Cartisse"
+                                           || base == "Readerly";
                                    return std::any_of(
                                            available.cbegin(), available.cend(),
                                            [&](const ReadingFont &other) {
@@ -134,7 +135,7 @@ QStringList sideloadedFontFiles(const QString &directory)
 bool FontSources::operator==(const FontSources &other) const
 {
     return bundled == other.bundled && systemDirectory == other.systemDirectory
-            && sideloadDirectory == other.sideloadDirectory && systemFiles == other.systemFiles;
+            && sideloadDirectories == other.sideloadDirectories && systemFiles == other.systemFiles;
 }
 
 bool EngineFontInputs::operator==(const EngineFontInputs &other) const
@@ -179,6 +180,45 @@ FontOpticalSizeAxis fontOpticalSizeAxis(const QVector<ReadingFont> &fonts, const
         if (fontFamilyKey(font.family) == fontFamilyKey(family))
             return font.opticalSizeAxis;
     return {};
+}
+
+QVector<QPair<QString, FontOrigin>> candidateFontFiles(const FontSources &sources)
+{
+    QVector<QPair<QString, FontOrigin>> files;
+    const auto core = [](const QString &path) {
+        return path.contains("/ebook-core/") || path.contains("/ebook-core-");
+    };
+    for (const auto &path : sources.bundled)
+        if (core(path))
+            files.append({ path, FontOrigin::Recommended });
+    for (const auto &path : sources.systemFiles)
+        files.append({ path, FontOrigin::BuiltIn });
+    if (!sources.systemDirectory.isEmpty()) {
+        const QDir directory(sources.systemDirectory);
+        for (const auto &name : directory.entryList({ "*.ttf", "*.otf" }, QDir::Files, QDir::Name))
+            files.append({ directory.filePath(name), FontOrigin::BuiltIn });
+    }
+    for (const auto &directory : sources.sideloadDirectories)
+        for (const auto &path : sideloadedFontFiles(directory))
+            files.append({ path, FontOrigin::Sideloaded });
+    // The UI family remains available for renderer-generated image notices,
+    // but it is not a recommended reading font from the Core Collection.
+    for (const auto &path : sources.bundled)
+        if (!core(path))
+            files.append({ path, FontOrigin::Interface });
+    return files;
+}
+
+QByteArray fontDiscoveryStamp(const FontSources &sources)
+{
+    QByteArray stamp;
+    for (const auto &candidate : candidateFontFiles(sources)) {
+        const QFileInfo file(candidate.first);
+        stamp += candidate.first.toUtf8() + '\0' + QByteArray::number(int(candidate.second)) + '\0'
+                + QByteArray::number(file.exists() ? file.size() : -1) + '\0'
+                + QByteArray::number(file.lastModified().toMSecsSinceEpoch()) + '\0';
+    }
+    return stamp;
 }
 
 QVector<ReadingFont> discoverReadingFonts(const FontSources &sources,
@@ -260,30 +300,8 @@ QVector<ReadingFont> discoverReadingFonts(const FontSources &sources,
         seen.insert(key, result.size());
         result.append({ family, { path }, origin, axis, optical, version, bytes });
     };
-    const auto core = [](const QString &path) {
-        return path.contains("/ebook-core/") || path.contains("/ebook-core-");
-    };
-    for (const auto &path : sources.bundled)
-        if (core(path))
-            add(path, FontOrigin::Recommended);
-    for (const auto &path : sources.systemFiles) {
-        add(path, FontOrigin::BuiltIn);
-    }
-    if (!sources.systemDirectory.isEmpty()) {
-        const QDir directory(sources.systemDirectory);
-        for (const auto &name :
-             directory.entryList({ "*.ttf", "*.otf" }, QDir::Files, QDir::Name)) {
-            add(directory.filePath(name), FontOrigin::BuiltIn);
-        }
-    }
-    for (const auto &path : sideloadedFontFiles(sources.sideloadDirectory)) {
-        add(path, FontOrigin::Sideloaded);
-    }
-    // The UI family remains available for renderer-generated image notices,
-    // but it is not a recommended reading font from the Core Collection.
-    for (const auto &path : sources.bundled)
-        if (!core(path))
-            add(path, FontOrigin::Interface);
+    for (const auto &file : candidateFontFiles(sources))
+        add(file.first, file.second);
     FT_Done_FreeType(library);
     std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
         return a.origin == b.origin ? a.family.compare(b.family, Qt::CaseInsensitive) < 0

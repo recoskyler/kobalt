@@ -3,12 +3,13 @@
 #include "ui/controls/text.h"
 #include "ui/controls/rows.h"
 #include "ui/controls/paging.h"
+#include "ui/controls/widget_traits.h"
 #include "ui/controls/panels.h"
 #include "ui/style/theme.h"
 #include "choice_screen.h"
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 #include "ui/style/fonts.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/metrics.h"
 #include <QFontInfo>
 #include <QContextMenuEvent>
@@ -23,17 +24,21 @@
 
 namespace kobalt {
 namespace metrics = ui::metrics;
-namespace styles = ui::styles;
+using ui::Face;
 using ui::fontSample;
-using ui::readerStyle;
+using ui::Look;
+using ui::setLook;
+using ui::setTreeLook;
+using ui::Tone;
 
 namespace {
-class FontCell final : public ui::Button
+class FontCell final : public ui::Button, public ui::WidgetTraits
 {
 public:
-    explicit FontCell(QWidget *parent) : ui::Button(parent), detail(new ui::InterfaceLabel(this))
+    explicit FontCell(QWidget *parent)
+        : ui::Button(parent), WidgetTraits(this), detail(new ui::InterfaceLabel(this))
     {
-        setProperty("reader_swipe_hold", true);
+        setPreservesHold(true);
         detail->setAttribute(Qt::WA_TransparentForMouseEvents);
         detail->setAlignment(Qt::AlignCenter);
         detail->setWordWrap(true);
@@ -236,14 +241,15 @@ QJsonObject ChoiceScreen::fontSamples() const
     return result;
 }
 
-ChoiceScreen::ChoiceScreen(QWidget *parent) : kobalt::ui::Panel(parent), navigation(this, "choices")
+ChoiceScreen::ChoiceScreen(QWidget *parent, const ReaderPanelEvents &events)
+    : kobalt::ui::Panel(parent)
 {
     setObjectName("choices");
     fontHeader = new ui::Panel(this, ui::Edges(Qt::TopEdge));
     fontHeader->setEdgeWidth(metrics::chrome::heavyRule);
     fontTitle = new ui::InterfaceLabel(strings::get("reader.choose_typeface"), fontHeader);
     fontTitle->setObjectName("fontTitle");
-    readerStyle(fontTitle, styles::font(metrics::text::body, true) + "background:transparent;");
+    ui::setTreeLook(fontTitle, ui::looks::font(metrics::text::body, true).transparent());
     auto *close = new ui::CellButton(ui::ControlIcon::Close, fontHeader);
     close->setObjectName("fontClose");
     close->setAccessibleName(strings::get("reader.close_fonts"));
@@ -254,15 +260,9 @@ ChoiceScreen::ChoiceScreen(QWidget *parent) : kobalt::ui::Panel(parent), navigat
     });
     fontClose = close;
     fontPager = new ui::PagerBar(this, "fontPager");
-    connect(fontPager->previous, &QPushButton::clicked, this, [this] {
+    fontPager->onTurn(this, [this](int direction) {
         if (pageCount() > 1) {
-            page = fontPager->turnTarget(-1);
-            redraw();
-        }
-    });
-    connect(fontPager->next, &QPushButton::clicked, this, [this] {
-        if (pageCount() > 1) {
-            page = fontPager->turnTarget(1);
+            page = fontPager->turnTarget(direction);
             redraw();
         }
     });
@@ -273,11 +273,11 @@ ChoiceScreen::ChoiceScreen(QWidget *parent) : kobalt::ui::Panel(parent), navigat
     fontSection = new ui::InterfaceLabel(fontSectionBar);
     fontSection->setObjectName("fontSection");
     fontSection->setFont(ui::captionFont(ui::px(18)));
-    readerStyle(fontSection, styles::caption() + "background:transparent;");
+    ui::setTreeLook(fontSection, ui::looks::caption().transparent());
     fontHeader->hide();
     fontPager->hide();
     fontSectionBar->hide();
-    contents = new ChapterContents(this, parent);
+    contents = new ChapterContents(this, events);
     contents->previewImage = [this](const QString &path) {
         if (previewImage)
             previewImage(path);
@@ -306,22 +306,6 @@ ChoiceScreen::ChoiceScreen(QWidget *parent) : kobalt::ui::Panel(parent), navigat
         if (changed)
             changed();
     };
-    connect(navigation.back, &QPushButton::clicked, this, [this] {
-        if (back)
-            back();
-    });
-    connect(navigation.previous, &QPushButton::clicked, this, [this] {
-        if (page > 0) {
-            --page;
-            redraw();
-        }
-    });
-    connect(navigation.next, &QPushButton::clicked, this, [this] {
-        if (page + 1 < pageCount()) {
-            ++page;
-            redraw();
-        }
-    });
 }
 
 void ChoiceScreen::showChoices(const QString &heading, QVector<Choice> choices,
@@ -345,7 +329,6 @@ void ChoiceScreen::showChoices(const QString &heading, QVector<Choice> choices,
                      ? ui::Edges()
                      : ui::Edges(Qt::LeftEdge) | Qt::RightEdge | Qt::BottomEdge | Qt::TopEdge);
     setEdgeWidth(mode == Mode::Sizes ? 2 : 1);
-    navigation.title->setText(heading);
     items = std::move(choices);
     selectedValue = current;
     page = 0;
@@ -451,22 +434,25 @@ void ChoiceScreen::layoutChoices()
                 sections.append(item.section);
         for (const auto &section : sections) {
             QVector<int> indices;
-            for (int i = 0; i < items.size(); ++i)
-                if (items[i].section == section) {
-                    if (indices.size() == pageSize) {
-                        fontPages.append(indices);
-                        indices.clear();
-                    }
+            int help = -1;
+            for (int i = 0; i < items.size(); ++i) {
+                if (items[i].section != section)
+                    continue;
+                if (items[i].placeholder)
+                    help = i;
+                else
                     indices.append(i);
-                }
-            if (!indices.isEmpty())
-                fontPages.append(indices);
+            }
+            // Reserve the last cell of the first recommended page for default-font help.
+            if (help >= 0)
+                indices.insert(qMin(pageSize - 1, int(indices.size())), help);
+            for (int first = 0; first < indices.size(); first += pageSize)
+                fontPages.append(indices.mid(first, pageSize));
         }
         return;
     }
     pageSize = qMax(1, int(items.size()));
     page = 0;
-    navigation.layout(size(), true);
 }
 
 void ChoiceScreen::redraw()
@@ -484,9 +470,6 @@ void ChoiceScreen::redraw()
     if (mode == Mode::Chapters) {
         for (auto *button : buttons)
             button->hide();
-        navigation.title->hide();
-        navigation.back->hide();
-        navigation.setPagingVisible(false);
         contents->show();
         return;
     }
@@ -521,10 +504,6 @@ void ChoiceScreen::redraw()
                                   : ui::ListRow::Accessory{ ui::ListRow::None{} });
         row->show();
     }
-    navigation.setPage(0, 1);
-    navigation.setPagingVisible(false);
-    navigation.title->hide();
-    navigation.back->hide();
 
     if (changed && isVisible())
         changed();
@@ -539,9 +518,6 @@ int ChoiceScreen::fontPanelHeight() const
 void ChoiceScreen::redrawFonts()
 {
     contents->hide();
-    navigation.title->hide();
-    navigation.back->hide();
-    navigation.setPagingVisible(false);
     page = qBound(0, page, pageCount() - 1);
     const int header = metrics::choices::pickerHeader, sectionHeight = ui::px(42),
               pager = metrics::chrome::actionHeight;
@@ -594,7 +570,8 @@ void ChoiceScreen::redrawFonts()
             button->hide();
             continue;
         }
-        const int col = row % columns, line = row / columns;
+        const int cellIndex = items[index].placeholder ? pageSize - 1 : row;
+        const int col = cellIndex % columns, line = cellIndex / columns;
         presentFontButton(row, items[index],
                           QRect(col * width() / columns,
                                 header + sectionHeight + line * body / rows,
@@ -641,11 +618,14 @@ void ChoiceScreen::presentFontButton(int row, const Choice &item, const QRect &b
     button->setCheckable(true);
     button->setChecked(selectedItem);
     button->setGeometry(bounds);
-    readerStyle(
-            button,
-            QString("QPushButton{min-height:0;padding:0;border:0;border-right:%2px solid palette(light);border-bottom:%2px solid palette(light);background:%1;}")
-                    .arg(selectedItem ? "palette(window-text)" : "palette(window)")
-                    .arg(int(metrics::control::border)));
+    const int border = metrics::control::border;
+    auto cellLook = Look().minimumHeight(0)
+                            .padded(0)
+                            .edged(QMargins(0, 0, border, border), Tone::Divider)
+                            .filled(selectedItem ? Tone::Ink : Tone::Paper);
+    // A pressed cell keeps its fill, as the cell sheet had no pressed rule.
+    cellLook.pressed.fill = cellLook.fill;
+    setLook(button, cellLook);
     const QFont labelFont = ui::chromeFont(metrics::text::body);
     const auto family = item.value.isEmpty() ? QStringLiteral("Libron") : item.value;
     label->setFont(labelFont);
@@ -659,25 +639,24 @@ void ChoiceScreen::presentFontButton(int row, const Choice &item, const QRect &b
     label->setText(item.label);
     label->setAlignment(Qt::AlignCenter);
     label->setObjectName(item.name + "Title");
-    auto styleFamily = labelFont.family();
-    styleFamily.replace('"', "\\\"");
-    readerStyle(
-            label,
-            QString("background:transparent;color:%1;border:none;font-family:\"%2\";font-size:%3px;font-weight:400;")
-                    .arg(selectedItem ? "palette(window)" : "palette(window-text)")
-                    .arg(styleFamily)
-                    .arg(labelFont.pixelSize()));
+    setTreeLook(label,
+                Look().transparent()
+                        .inked(selectedItem ? Tone::Paper : Tone::Ink)
+                        .unedged()
+                        .typeface(Face::Named, labelFont.family())
+                        .size(labelFont.pixelSize())
+                        .strong(false));
     auto *detail = fontCell->detail;
     detail->setObjectName(item.name + "Detail");
     detail->setText(item.detail.toUpper());
     const auto caption = ui::captionFont(ui::px(18));
     detail->setFont(caption);
-    readerStyle(
-            detail,
-            QString("background:transparent;color:%1;border:none;font-family:\"%2\";font-size:%3px;")
-                    .arg(selectedItem ? "palette(window)" : ui::noteColor(this).name())
-                    .arg(caption.family())
-                    .arg(caption.pixelSize()));
+    setTreeLook(detail,
+                Look().transparent()
+                        .inked(selectedItem ? Tone::Paper : Tone::Note)
+                        .unedged()
+                        .typeface(Face::Named, caption.family())
+                        .size(caption.pixelSize()));
     const int inset = ui::px(12), detailWidth = qMax(1, button->width() - 2 * inset);
     // A short cell, as in two rows of six, keeps a line for the name. The
     // caption drops its first lines, which give the least detail. Only a

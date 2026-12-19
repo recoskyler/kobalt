@@ -1,16 +1,18 @@
 #include "ui/controls/text.h"
+#include "platform/api/keyboard_state.h"
+#include "platform/api/reader_root.h"
 #include "ui/controls/buttons.h"
 #include "ui/controls/icons.h"
 #include "ui/controls/rows.h"
 #include "ui/controls/paging.h"
 #include "ui/controls/panels.h"
 #include "ui/style/theme.h"
-#include "support/qt_font.h"
+#include "ui/style/qt_font.h"
 #include "support/strings.h"
 #include "bookmark_list.h"
 #include "word_list.h"
 #include "reading/reading_progress.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/fonts.h"
 #include <QLocale>
 #include "render/highlight_paint.h"
@@ -25,9 +27,8 @@
 #include <QTimer>
 #include <QStyle>
 #include "ui/dialogs/action_menu.h"
-#include <QDynamicPropertyChangeEvent>
 #include "storage/bookmark_store.h"
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 
 namespace kobalt {
 QString elideBookmarkExcerpt(const QString &text, int minimum, int maximum)
@@ -47,7 +48,7 @@ namespace chrome = ui::metrics::chrome;
 BookmarkList::BookmarkList(QWidget *parent, KeyboardFactory factory)
     : Panel(parent), makeKeyboard(std::move(factory))
 {
-    window()->installEventFilter(this);
+    platform::readerRoot(this)->installEventFilter(this);
     setObjectName("bookmarkList");
     close = new ui::CellButton(ui::ControlIcon::Close, this);
     close->setObjectName("bookmarkListClose");
@@ -61,27 +62,19 @@ BookmarkList::BookmarkList(QWidget *parent, KeyboardFactory factory)
     empty->setObjectName("bookmarkListEmpty");
     empty->setTextFormat(Qt::PlainText);
     empty->setAlignment(Qt::AlignCenter);
-    ui::readerStyle(empty, ui::styles::font(chrome::labelText) + "background:transparent;");
+    ui::setTreeLook(empty, ui::looks::font(chrome::labelText).transparent());
     emptyHint = new ui::InterfaceLabel(strings::get("bookmarks.empty_hint"), this);
     emptyHint->setObjectName("bookmarkListEmptyHint");
     emptyHint->setTextFormat(Qt::PlainText);
     emptyHint->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     emptyHint->setWordWrap(true);
-    ui::readerStyle(emptyHint,
-                    ui::styles::font(chrome::descriptionText)
-                            + "color:palette(placeholder-text);background:transparent;");
+    ui::setTreeLook(emptyHint, ui::looks::font(chrome::descriptionText).captionInk().transparent());
     pager = new ui::PagerBar(this, "bookmarkList");
     pager->previous->setAccessibleName(strings::get("bookmarks.previous"));
     pager->next->setAccessibleName(strings::get("bookmarks.next"));
-    connect(pager->previous, &QPushButton::clicked, this, [this] {
+    pager->onTurn(this, [this](int direction) {
         if (pageCount() > 1) {
-            page = pager->turnTarget(-1);
-            redraw();
-        }
-    });
-    connect(pager->next, &QPushButton::clicked, this, [this] {
-        if (pageCount() > 1) {
-            page = pager->turnTarget(1);
+            page = pager->turnTarget(direction);
             redraw();
         }
     });
@@ -93,9 +86,7 @@ BookmarkList::BookmarkList(QWidget *parent, KeyboardFactory factory)
         tab->setCheckable(true);
         static_cast<ui::Button *>(tab)->setPaintMode(ui::ButtonPaintMode::ToolbarCell);
         tab->setFont(ui::brandFont(chrome::titleText));
-        ui::readerStyle(tab,
-                        "QPushButton{border:none;padding:0;min-height:0;"
-                                + ui::styles::brand(chrome::titleText) + "}");
+        ui::setLook(tab, ui::looks::brand(chrome::titleText).bare());
     }
     connect(bookmarksTab, &QPushButton::clicked, this, [this] {
         if (tabRequested)
@@ -115,11 +106,12 @@ BookmarkList::BookmarkList(QWidget *parent, KeyboardFactory factory)
     // The cell carries the strip's divider; a button's usual minimum height
     // would reach under the rows.
     moreButton->setRule(ui::Edges(Qt::LeftEdge) | Qt::BottomEdge);
-    ui::readerStyle(moreButton, "QPushButton{min-height:0;}");
+    ui::setLook(moreButton, ui::Look().minimumHeight(0));
     moreButton->setMinimumHeight(0);
     connect(moreButton, &QPushButton::clicked, this, [this] {
         closeSort();
         if (words) {
+            wordsView->cancelPendingSelection();
             if (allWordsRequested)
                 allWordsRequested();
         } else if (actionsRequested) {
@@ -149,7 +141,7 @@ BookmarkList::~BookmarkList()
     closePin();
 }
 
-void BookmarkList::setWordsView(QWidget *view)
+void BookmarkList::setWordsView(WordList *view)
 {
     wordsView = view;
     wordsTab = new ui::Button(strings::get("words.tab"), this);
@@ -157,9 +149,7 @@ void BookmarkList::setWordsView(QWidget *view)
     wordsTab->setCheckable(true);
     static_cast<ui::Button *>(wordsTab)->setPaintMode(ui::ButtonPaintMode::ToolbarCell);
     wordsTab->setFont(ui::brandFont(chrome::titleText));
-    ui::readerStyle(wordsTab,
-                    "QPushButton{border:none;padding:0;min-height:0;"
-                            + ui::styles::brand(chrome::titleText) + "}");
+    ui::setLook(wordsTab, ui::looks::brand(chrome::titleText).bare());
     connect(wordsTab, &QPushButton::clicked, this, [this] {
         if (wordsRequested)
             wordsRequested();
@@ -253,7 +243,7 @@ void BookmarkList::showPinErrors()
         label->setTextFormat(Qt::PlainText);
         label->setContentsMargins(ui::metrics::chrome::inset, ui::metrics::notice::cardGap,
                                   ui::metrics::chrome::inset, ui::metrics::notice::cardGap);
-        ui::readerStyle(label, ui::styles::font(chrome::descriptionText));
+        ui::setTreeLook(label, ui::looks::font(chrome::descriptionText));
         card->rows()->removeWidget(label);
         card->rows()->insertWidget(card->rows()->count() - 1, label);
     };
@@ -316,7 +306,7 @@ void BookmarkList::placePin()
     if (!pinPopup)
         return;
     pinPopup->setGeometry(parentWidget()->rect());
-    const auto bounds = window()->property("reader_keyboard_bounds").toRect();
+    const auto bounds = platform::keyboardBounds(platform::readerRoot(this));
     const int bottom = bounds.isEmpty() ? pinPopup->height()
                                         : pinPopup->mapFrom(window(), bounds.topLeft()).y();
     if (auto *icons = pinPopup->findChild<QWidget *>("pinIconSection"))
@@ -353,9 +343,7 @@ void BookmarkList::placePin()
 
 bool BookmarkList::eventFilter(QObject *object, QEvent *event)
 {
-    if (pinPopup && event->type() == QEvent::DynamicPropertyChange
-        && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName()
-                == "reader_keyboard_bounds")
+    if (pinPopup && platform::RefreshHintChange::is(event, platform::RefreshHint::KeyboardBounds))
         placePin();
     if (object == pinPopup && event->type() == QEvent::Resize) {
         if (keyboard)
@@ -388,7 +376,6 @@ void BookmarkList::openRowActions(const BookmarkRow &row)
     menu->setObjectName("bookmarkRowActions");
     menu->dismissed = [this] { closePin(); };
     menu->setDimmed(true);
-    menu->setProperty("reader_standard_modal", true);
     menu->setGeometry(parentWidget()->rect());
     menu->fitCard();
     menu->show();
@@ -456,11 +443,12 @@ void BookmarkList::openPin(const BookmarkRow &row)
     input->setMinimumHeight(chrome::actionHeight);
     input->setTextMargins(ui::metrics::notice::cardMargins.left(), 0,
                           ui::metrics::notice::cardMargins.right(), 0);
-    ui::readerStyle(
-            input,
-            QString("QLineEdit{border:%1px solid palette(mid);border-radius:0;padding:0;background:palette(window);color:palette(window-text);")
-                            .arg(int(ui::metrics::control::border))
-                    + ui::styles::font(chrome::labelText) + "}");
+    ui::setLook(input,
+                ui::looks::font(chrome::labelText)
+                        .edged(ui::metrics::control::border, ui::Tone::Disabled)
+                        .padded(0)
+                        .filled(ui::Tone::Paper)
+                        .inked(ui::Tone::Ink));
     auto *inputRow = new QWidget(card);
     auto *inputLayout = new QHBoxLayout(inputRow);
     inputLayout->setContentsMargins(
@@ -631,6 +619,8 @@ void BookmarkList::openSort()
 {
     if (sortPopup)
         return;
+    if (words)
+        wordsView->cancelPendingSelection();
     sortPopup = new ui::ModalOverlay(this);
     sortPopup->setObjectName("marksSortPopup");
     sortPopup->setGeometry(rect());
@@ -690,9 +680,9 @@ void BookmarkList::setExcerptFont(const QString &family)
     redraw();
 }
 
-QFont BookmarkList::excerptFont() const
+QFont BookmarkList::excerptFontFor(const QString &family)
 {
-    QFont font = excerptFamily.isEmpty() ? ui::interfaceFont() : QFont(excerptFamily);
+    QFont font = family.isEmpty() ? ui::interfaceFont() : QFont(family);
     font.setHintingPreference(QFont::PreferNoHinting);
     font.setWeight(QFont::Normal);
     font.setItalic(false);

@@ -31,13 +31,21 @@ struct OpenRequest
     QString syncFilename{};
     // A host library can mark a book finished independently of its checkpoint.
     bool restartAtStart = false;
-    // The same optional host cover used by the sleep screen.
-    QString coverImagePath{};
     // Optional icon directory. Read and rasterized once on the opening worker.
     QString customPinsPath{};
     // Optional StarDict folder. Prepare its indexes on the opening worker.
     QString dictionariesPath{};
     // The Kobo host reuses its original parsed-book cache path.
     bool migrateKoboDocumentCache = false;
+    // Try after restoring local progress. An unresolvable point keeps that progress.
+    QString exactHostPassage{};
+    // Keep an existing local checkpoint as a fallback when a newer native location wins.
+    QString localFallbackPosition{};
+    bool needPackagePath = false;
+    // A new window for the open book, such as after a text size change.
+    // A finished book keeps its place instead of starting again.
+    bool keepPosition = false;
+    // Only the standalone last-book record needs a thumbnail.
+    bool captureThumbnail = false;
 };
 } // namespace kobalt

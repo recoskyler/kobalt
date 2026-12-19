@@ -7,7 +7,7 @@ System > Hidden features > KOSync hides the Sync page and manual button and stop
 ## KOSync accounts
 
 - Open Settings → Sync to sign in with an existing KOSync account.
-  - Sign in, Sync now, Sign out and Learn more use left-aligned, vertically centered labels, with the same inset as the account rows. Enter your server URL. Until a server is set, the field starts with `https://`.
+  - Sign in, Sync now and Sign out use left-aligned, vertically centered labels, with the same inset as the account rows. Enter your server URL. Until a server is set, the field starts with `https://`.
   - Saving only that prefix leaves the server unset. The server can use HTTP or HTTPS. HTTPS is the default. HTTP sends authentication and progress without encryption; use it only on a trusted network.
   - Include a path prefix if the server is hosted under one. Do not include credentials, a query or a fragment in the URL. Kobalt does not register new accounts. Device name defaults to the detected model followed by “(Kobalt)”.
   - During sign-in, Kobalt checks the server and shows the detected sync system in a small info label below the address in the Server URL row. It recognizes the official KOReader endpoint, Calibre-Web Automated, Calibre-Web NextGen, Grimmory and BookOrbit. After successful sign-in, an unidentified server is shown as KOSync compatible. For a saved account, opening Sync settings while connected checks for a missing product label. It keeps the saved URL and credentials.
@@ -27,7 +27,7 @@ System > Hidden features > KOSync hides the Sync page and manual button and stop
 - The password editor starts with masked text. Tap Show to reveal the password and Hide to mask it again. Both actions keep the cursor, selection and keyboard in place. Closing the editor or moving the app to the background masks the password. Reopening the editor always starts masked. The visibility choice is not saved.
 
 - Downloaded Kobo titles, including Kobo Cloud EPUBs, use Kobo's own progress sync.
-  - The Sync tab names the service that syncs the open book and explains how to add a separate DRM-free copy. Learn More explains the two sync systems and what KOSync transfers.
+  - The Sync tab names the service that syncs the open book, says that KOSync is disabled for it, and explains that Kobalt keeps annotations, bookmarks and saved words on this device.
   - Account fields, sync controls and KOSync status are hidden for these books. Sideloaded EPUB and KEPUB files remain eligible for KOSync, including when opened from Kobo's library. Their local Nickel progress continues to be saved. Standalone desktop and Android books use KOSync.
 
 ## Automatic and manual sync
@@ -39,16 +39,16 @@ System > Hidden features > KOSync hides the Sync page and manual button and stop
   - It syncs a changed position at the chosen interval: every page (at most every 30 seconds), every minute, every 5, 15 or 30 minutes, every hour, or never. The default is every 15 minutes.
   - There is no timer: when the reader shows a new position, it syncs if the interval has passed since the last sync. A book left open does not sync until the next page or, if those syncs are on, sleep or close.
 - When you open a book, When your device sleeps or wakes, and When you close the book each have a checkbox, on by default. Tapping anywhere on the row toggles it. The sheet shows only the moments the platform has.
-- Kobo offers sleep and wake and the Wi-Fi choice. Desktop and Android leave both out: desktop has no device sleep, and Android syncs when the app pauses instead.
+- Kobo, Kindle and PocketBook offer sleep and wake and the Wi-Fi choice. Desktop and Android leave both out: desktop has no device sleep, and Android syncs when the app pauses instead.
 - With automatic sync on, Android first saves progress locally, then schedules a short KOSync attempt through WorkManager.
   - Failed connections retry when a network is available, including after process death or a device restart. A boot receiver initializes WorkManager without opening the reader. Android may delay the attempt because of battery restrictions.
   - Returning to the app cancels these pending attempts; the reader handles sync again. A queued attempt fetches server progress before uploading and stops if that progress differs from its saved comparison. It cannot ask which position to keep in the background.
 - The desktop e-reader previews show the Kobo moments, and the phone previews show the Android ones.
 - The interval list opens over the sheet and pages on short screens. A periodic sync only contacts the server when the position differs from the last successfully synchronized position.
-- Kobo’s Wi-Fi choice controls what periodic sync does when Wi-Fi is off.
+- The Wi-Fi choice controls what periodic sync does when Wi-Fi is off.
   - Wait keeps the position local until a later sync finds a connection.
   - Turn on Wi-Fi connects silently for the periodic sync and turns Wi-Fi off again when that sync ends. Kobalt turns Wi-Fi off only when it turned it on for this sync.
-    - A connection that was already up, or that the user started, stays on. Turning Wi-Fi off waits briefly on the main thread; see [the main-thread guard](../validation.md#main-thread-guard).
+    - A connection that was already up, or that the user started, stays on. On Kobo, turning Wi-Fi off waits briefly on the main thread; see [the main-thread guard](../validation.md#main-thread-guard).
 - After three background connections in a row find no network or get no answer within the ten-second sync deadline, periodic syncs stop trying until the device wakes, the user taps Sync now or a sync finds Wi-Fi connected.
   - This count lives in memory only. Opening and waking connect silently as before, whatever the Wi-Fi choice. With Never, the Wi-Fi choice is gray.
 - The time of a successful sync is saved in the background; a failed save is logged and shows no message. Failed attempts remain eligible for retry.
@@ -98,6 +98,7 @@ System > Hidden features > KOSync hides the Sync page and manual button and stop
 - Changing the method clears the displayed last-sync timestamp and checks the selected identity on the next sync. It does not copy or merge progress between identities.
 - On Android, Kobalt retains the original source filename rather than using its internal cache name. Reimport older standalone imports to make their original filename available.
 - Sync transfers reading positions, percentages, the device name and a device identifier. It does not transfer books, bookmarks or annotations.
+- Kobalt uploads an EPUB position with `/body/DocFragment[N]/body/` at its start, as KOReader writes it, and not with the `/body[1]/DocFragment[N]/body[1]/` that Blaze writes. Both name the same place. CrossPoint finds the chapter only in the first form. With the second form it places the position by paragraph count or percentage, which can be several pages off. Kobalt reads both forms and treats a position with or without `[1]` on a step as the same place, so the same position in another form does not ask before moving. Its own saved positions keep the Blaze form.
 - Send document metadata, below Document matching, is a checkbox that is off by default.
   - When it is on, each upload also sends the book's file name, title and authors, the same as KOReader's Send document metadata setting. A book without a title sends its file name without the extension as the title, as KOReader does.
   - Other missing values are left out. The official KOReader server ignores these fields; other servers can use them to name the book behind a document hash. The KOSync protocol cannot tell whether a server uses them, so the checkbox is always available.

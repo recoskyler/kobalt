@@ -82,12 +82,13 @@
   {
     "group": "engine",
     "name": "Hyphenation patterns",
-    "version": "CREngine b05cf00791d2",
+    "version": "CREngine b05cf00791d2 and KOReader v2026.07.1",
     "description": "Bundled language dictionaries from TeX hyphenation projects and LibreOffice, converted by the KOReader contributors. Individual languages and authors are listed in the pattern notices.",
-    "license": "MIT, BSD 3-Clause, GNU LGPL, LPPL and permissive notices",
+    "license": "MIT, BSD 3-Clause, GNU GPL, GNU LGPL, LPPL and permissive notices",
     "url": "https://github.com/hyphenation/tex-hyphen",
     "notices": [
       "Hyphenation-patterns",
+      "CREngine-GPL-2",
       "FriBidi-LGPL-2.1",
       "Qt-LGPL-3",
       "Qt-GPL-3",
@@ -183,6 +184,19 @@
     "url": "https://zlib.net",
     "notices": [
       "zlib"
+    ]
+  },
+  {
+    "group": "engine",
+    "name": "libmobi",
+    "version": "0.12",
+    "description": "Mobipocket dictionary indexes on Kindle, by Bartek Fabiszewski and contributors.",
+    "license": "GNU LGPL v3 or later",
+    "url": "https://github.com/bfabiszewski/libmobi",
+    "notices": [
+      "libmobi",
+      "Qt-LGPL-3",
+      "Qt-GPL-3"
     ]
   },
   {
@@ -353,6 +367,17 @@
     ]
   },
   {
+    "group": "icons",
+    "name": "Wikipedia W",
+    "version": "",
+    "description": "Wikipedia search icon, from Jonathan Hoefler’s Hoefler Text typeface. Wikipedia and its associated marks are trademarks of the Wikimedia Foundation.",
+    "license": "Public domain",
+    "url": "https://commons.wikimedia.org/wiki/File:Wikipedia%27s_W.svg",
+    "notices": [
+      "Wikipedia-W"
+    ]
+  },
+  {
     "group": "author",
     "name": "NickelRotate",
     "version": "3efe2fa4ac33",
@@ -377,12 +402,13 @@
   {
     "group": "author",
     "name": "eBook Fonts",
-    "version": "7f9ef4d7ad83; Libron 0.32",
-    "description": "Reading fonts: Libron 0.32, Sourcerer, NV Ancizar Serif, NV Charis, NV Garamond, NV Jost, NV Bitter, NV Legible Next, NV Literata and NV Palatium. The original authors and licenses are listed below.",
+    "version": "7f9ef4d7ad83; Libron 0.33",
+    "description": "Reading fonts: Libron 0.33, Amaron 0.26, Sourcerer, NV Ancizar Serif, NV Charis, NV Garamond, NV Jost, NV Legible Next, NV Literata and NV Palatium. The original authors and licenses are listed below.",
     "license": "SIL OFL and AGPLv3 with font exception",
     "url": "https://github.com/nicoverbruggen/ebook-fonts",
     "notices": [
       "eBook-Fonts",
+      "Amaron-OFL",
       "Atkinson-Hyperlegible-Next-OFL",
       "Domitian"
     ]

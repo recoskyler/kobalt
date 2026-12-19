@@ -4,7 +4,7 @@
 
 `desktop.fastKosyncChoice` opens a synced passage choice for another chapter while reading in Fast mode. It checks the direction, chapter name and whole-book page graph, and that the current position stays on screen.
 
-Label `kosync`. Build `mac-tests`, then run `ctest --preset mac -L kosync` from `platforms/desktop/`. `ctest --preset mac -N -L kosync` lists its tests.
+Label `kosync`. Build `mac-tests`, then run `ctest --preset mac -L kosync` from the repository root. `ctest --preset mac -N -L kosync` lists its tests.
 
 These checks cover KOSync accounts, automatic and manual sync, sync moments and intervals, Wi-Fi connection and release, the Wi-Fi power saver, the Wi-Fi status indicator, the sync client and the KOSync settings controls. They use a controlled network transport, stalled loopback servers and substituted native Wi-Fi calls. The widget keyboard in the account editors is covered in [Widget keyboard](keyboard.md).
 
@@ -50,7 +50,7 @@ The client uses the KOReader v1 API with `Accept: application/vnd.koreader.v1+js
 | `GET /syncs/progress/:document` | HTTP 200 with a progress object, or an absent-progress response below |
 | `PUT /syncs/progress` | HTTP 200 with an object whose `document` matches the uploaded digest, or Grimmory's exact `{"status":"progress updated"}` object |
 
-A progress object contains a nonempty string `progress` of at most 4096 characters, a numeric `percentage` from 0 to 1 and a string `device`. Optional `device_id` must be a string. Optional `timestamp` must be null or a finite number from 0 to 10^12. Null means the timestamp is unavailable. The client keeps the position string unchanged. Uploads send `document`, `progress`, `percentage`, `device` and `device_id`. With Send document metadata on, they also send `metadata` with the string fields `filename`, `title` and `authors`, as KOReader does since [koreader/koreader#15306](https://github.com/koreader/koreader/pull/15306). Empty fields are left out. No KOSync request reports whether a server stores this object.
+A progress object contains a nonempty string `progress` of at most 4096 characters, a numeric `percentage` from 0 to 1 and a string `device`. Optional `device_id` must be a string. Optional `timestamp` must be null or a finite number from 0 to 10^12. Null means the timestamp is unavailable. The client keeps the position string unchanged. Uploads send `document`, `progress`, `percentage`, `device` and `device_id`. With Send document metadata on, they also send `metadata` with the string fields `filename`, `title` and `authors`. Empty fields are left out. No KOSync request reports whether a server stores this object.
 
 An absent-progress response is HTTP 200 with `{}` or `[]`, or HTTP 404 with the exact JSON object `{"status":"not found"}`. Grimmory's HTTP 404 object is also accepted when it contains only numeric `status: 404`, `message: "No progress found for user and book"` and a nonempty string `timestamp`. Whitespace does not matter. These 404 forms are accepted only for a progress GET, with no transport error other than Qt's `ContentNotFoundError`. They must fit the 16 KiB response limit and finish before the deadline. Extra fields, other JSON shapes, malformed JSON, HTML, empty bodies and other HTTP errors remain failures. The same object cannot authenticate an account or acknowledge an upload. Grimmory's missing-book and missing-route errors remain failures.
 

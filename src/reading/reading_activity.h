@@ -1,13 +1,11 @@
 #pragma once
-#include "storage/activity_records.h"
+#include "storage/activity_days.h"
 #include <QDate>
 #include <QMap>
 #include <QString>
 #include <QVector>
 
 namespace kobalt::activity {
-// A day counts as a reading day from one minute of reading.
-inline constexpr qint64 readingDayMinimum = 60 * 1000;
 // A session counts from two minutes of reading. Shorter ones, such as opening
 // a book to look something up, add their time to the day but are not listed
 // or counted as sessions.
@@ -99,6 +97,8 @@ struct Caption
 // `unsaved` holds the open book's daily totals that the records left out.
 Caption summarizeCaption(const ActivityRecords &records, const QDate &today,
                          const QMap<QDate, qint64> &unsaved = {});
+Summary summarizeOverview(const ActivityRecords &records, const QDate &today,
+                          const QMap<QDate, qint64> &unsaved = {});
 Summary summarize(const ActivityRecords &records, const QDate &today,
                   const QMap<QDate, qint64> &unsaved = {});
 
@@ -107,11 +107,11 @@ Summary summarize(const ActivityRecords &records, const QDate &today,
 QVector<ActivitySession> bookSessions(const ActivityRecords &records, const QString &book,
                                       const QDate &today);
 QMap<QDate, qint64> bookDays(const ActivityRecords &records, const QString &book,
-                             const QDate &today);
+                             const QDate &today, bool includeShortSessions = false);
 BookTotal bookTotal(const ActivityRecords &records, const QString &book, const QDate &today);
 
-// The local date of a UTC time in milliseconds.
-QDate localDate(qint64 utcMilliseconds);
-// Monday of the week that contains `date`.
-QDate weekStart(const QDate &date);
+// An invalid date means there is too little history or no reading time left.
+QDate bookFinishDate(const QMap<QDate, qint64> &days, const QDate &today, int percent,
+                     qint64 remainingMilliseconds);
+
 } // namespace kobalt::activity

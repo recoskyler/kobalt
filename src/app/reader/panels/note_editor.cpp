@@ -1,4 +1,6 @@
 #include "note_editor.h"
+#include "platform/api/keyboard_state.h"
+#include "platform/api/reader_root.h"
 #include "render/highlight_paint.h"
 #include "support/strings.h"
 #include "ui/controls/text.h"
@@ -6,14 +8,15 @@
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
-#include <QDynamicPropertyChangeEvent>
 #include <QFontMetrics>
+#include <QGuiApplication>
+#include <QInputMethod>
+#include <QKeyEvent>
 #include <QTextDocument>
 #include <QPushButton>
 #include <QTextEdit>
-#include <QTimer>
 #include <QVBoxLayout>
 
 namespace kobalt {
@@ -21,6 +24,15 @@ namespace chrome = ui::metrics::chrome;
 namespace notice = ui::metrics::notice;
 
 namespace {
+// A text box whose border and padding sit around its viewport. A scroll
+// area places its viewport by its viewport margins, not its contents margins.
+class NoteText final : public QTextEdit
+{
+public:
+    using QTextEdit::QTextEdit;
+    using QTextEdit::setViewportMargins;
+};
+
 // The text box shows four lines, or two when the keyboard leaves less room.
 constexpr int roomyLines = 4, tightLines = 2;
 // A longer passage ends with an ellipsis on its last shown line.
@@ -50,7 +62,7 @@ NoteEditor::NoteEditor(QWidget *parent, const KeyboardFactory &makeKeyboard, con
     dialog->setObjectName("noteEditor");
     dialog->setDimmed(true);
     dialog->installEventFilter(this);
-    parent->window()->installEventFilter(this);
+    platform::readerRoot(parent)->installEventFilter(this);
     heading = dialog->titleLabel()->parentWidget();
     auto *card = dialog->card();
 
@@ -65,7 +77,7 @@ NoteEditor::NoteEditor(QWidget *parent, const KeyboardFactory &makeKeyboard, con
         auto *chapter = new ui::InterfaceLabel(passage.chapter, passageRow);
         chapter->setObjectName("noteChapter");
         chapter->setFont(ui::interfaceFont(chrome::captionText));
-        ui::readerStyle(chapter, ui::styles::font(chrome::captionText));
+        ui::setTreeLook(chapter, ui::looks::font(chrome::captionText));
         passageLayout->addWidget(chapter);
     }
     auto *quoteLabel = new ui::PrivateTextLabel(passageRow);
@@ -73,16 +85,16 @@ NoteEditor::NoteEditor(QWidget *parent, const KeyboardFactory &makeKeyboard, con
     quoteLabel->setObjectName("noteQuote");
     quoteLabel->setTextFormat(Qt::PlainText);
     quoteLabel->setFont(passage.font);
-    // The card's style sheet sets the interface font; name the reading font
-    // here, as list rows do for their excerpts.
-    auto family = passage.font.family();
-    family.replace('\\', "\\\\");
-    family.replace('"', "\\\"");
-    ui::readerStyle(quoteLabel,
-                    QString("font-family:\"%1\";font-size:%2px;font-weight:400;"
-                            "font-style:normal;background:transparent;border:none;")
-                            .arg(family)
-                            .arg(passage.font.pixelSize()));
+    // The card's looks set the interface font; name the reading font here,
+    // as list rows do for their excerpts.
+    ui::setTreeLook(quoteLabel,
+                    ui::Look()
+                            .typeface(ui::Face::Named, passage.font.family())
+                            .size(passage.font.pixelSize())
+                            .strong(false)
+                            .slanted(false)
+                            .transparent()
+                            .unedged());
     quoteLabel->setWordWrap(true);
     quoteLabel->setMaximumLines(passageLines);
     quoteLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -97,21 +109,29 @@ NoteEditor::NoteEditor(QWidget *parent, const KeyboardFactory &makeKeyboard, con
     textLayout->setContentsMargins(notice::cardMargins.left(), notice::cardGap,
                                    notice::cardMargins.right(), notice::cardGap);
     textLayout->setSpacing(ui::px(8));
-    editor = new QTextEdit(textRow);
+    auto *noteText = new NoteText(textRow);
+    editor = noteText;
+    platform::setNoteEditor(platform::readerRoot(parent), editor);
+    editor->installEventFilter(this);
     editor->setObjectName("noteText");
     editor->setAcceptRichText(false);
+    // Ask Android for Done. A multiline keyboard inserts a newline directly
+    // instead of sending the editor a Return key press.
+    editor->setInputMethodHints(editor->inputMethodHints() & ~Qt::ImhMultiLine);
     editor->setTabChangesFocus(true);
     editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     editor->setAccessibleName(strings::get("annotations.note_placeholder"));
     editor->setPlaceholderText(strings::get("annotations.note_placeholder"));
     editor->setFont(ui::interfaceFont(chrome::labelText));
-    ui::readerStyle(editor,
-                    QString("QTextEdit{border:%1px solid palette(mid);border-radius:0;padding:%2px;"
-                            "background:palette(window);color:palette(window-text);")
-                                    .arg(int(ui::metrics::control::border))
-                                    .arg(boxPadding())
-                            + ui::styles::font(chrome::labelText) + "}");
+    ui::setLook(editor,
+                ui::looks::font(chrome::labelText)
+                        .edged(ui::metrics::control::border, ui::Tone::Disabled)
+                        .padded(boxPadding())
+                        .filled(ui::Tone::Paper)
+                        .inked(ui::Tone::Ink));
+    const int inset = boxPadding() + int(ui::metrics::control::border);
+    noteText->setViewportMargins(inset, inset, inset, inset);
     editor->document()->setDocumentMargin(0);
     editor->setPlainText(note);
     editor->moveCursor(QTextCursor::End);
@@ -122,22 +142,12 @@ NoteEditor::NoteEditor(QWidget *parent, const KeyboardFactory &makeKeyboard, con
     errorLabel->setObjectName("noteError");
     errorLabel->setWordWrap(true);
     errorLabel->setFont(ui::interfaceFont(chrome::captionText));
-    ui::readerStyle(errorLabel, ui::styles::font(chrome::captionText));
+    ui::setTreeLook(errorLabel, ui::looks::font(chrome::captionText));
     errorLabel->hide();
     textLayout->addWidget(errorLabel);
     card->rows()->insertWidget(2, textRow);
 
-    connect(dialog->primaryButton(), &QPushButton::clicked, this, [this] {
-        if (!dialog || !dialog->isVisible() || saving_)
-            return;
-        if (saveRequested) {
-            saving_ = true;
-            editor->setReadOnly(true);
-            dialog->primaryButton()->setEnabled(false);
-            dialog->secondaryButton()->setEnabled(false);
-            saveRequested(text());
-        }
-    });
+    connect(dialog->primaryButton(), &QPushButton::clicked, this, &NoteEditor::save);
     connect(dialog->secondaryButton(), &QPushButton::clicked, this, [this] { close(); });
     dialog->dismissed = [this] { close(); };
     dialog->setFocusPolicy(Qt::StrongFocus);
@@ -147,16 +157,7 @@ NoteEditor::NoteEditor(QWidget *parent, const KeyboardFactory &makeKeyboard, con
     if (makeKeyboard) {
         keyboard = makeKeyboard(dialog, editor);
         keyboard->setSubmitText(strings::get("keyboard.done"));
-        keyboard->submitted = [this] {
-            // Submission may be inside the keyboard controller's own callback.
-            QTimer::singleShot(0, this, [this] {
-                if (keyboard)
-                    keyboard->hide();
-                if (dialog)
-                    dialog->setFocus();
-                place();
-            });
-        };
+        keyboard->submitted = [this] { save(); };
         keyboard->show();
     } else {
         editor->setFocus();
@@ -180,6 +181,20 @@ NoteEditor::~NoteEditor()
 QString NoteEditor::text() const
 {
     return editor ? editor->toPlainText() : QString();
+}
+
+void NoteEditor::save()
+{
+    if (!dialog || !dialog->isVisible() || saving_ || !saveRequested)
+        return;
+    saving_ = true;
+    // The last word can still be visible only as input method preedit text.
+    // Making the editor read-only first can discard it.
+    QGuiApplication::inputMethod()->commit();
+    editor->setReadOnly(true);
+    dialog->primaryButton()->setEnabled(false);
+    dialog->secondaryButton()->setEnabled(false);
+    saveRequested(text());
 }
 
 void NoteEditor::saved()
@@ -219,7 +234,7 @@ void NoteEditor::place()
         return;
     auto *host = dialog->parentWidget();
     dialog->setGeometry(host->rect());
-    const auto bounds = host->window()->property("reader_keyboard_bounds").toRect();
+    const auto bounds = platform::keyboardBounds(platform::readerRoot(host));
     const int bottom = bounds.isEmpty() ? dialog->height()
                                         : dialog->mapFrom(host->window(), bounds.topLeft()).y();
     dialog->setCardArea(QRect(0, 0, dialog->width(), qMax(1, bottom)));
@@ -264,9 +279,16 @@ void NoteEditor::place()
 
 bool NoteEditor::eventFilter(QObject *object, QEvent *event)
 {
-    if (dialog && event->type() == QEvent::DynamicPropertyChange
-        && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName()
-                == "reader_keyboard_bounds")
+    if (object == editor && event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
+            && !(key->modifiers() & Qt::ShiftModifier)) {
+            if (!key->isAutoRepeat())
+                save();
+            return true;
+        }
+    }
+    if (dialog && platform::RefreshHintChange::is(event, platform::RefreshHint::KeyboardBounds))
         place();
     if (object == dialog && event->type() == QEvent::Resize) {
         if (keyboard)

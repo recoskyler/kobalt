@@ -15,14 +15,16 @@ struct OpeningJob
     QSize size;
     // The saved book state. mergeSavedState edits it in place.
     QJsonObject saved;
-    QString nativeLocation;
+    QString nativeLocation, exactHostPassage, localFallbackPosition;
+    bool needPackagePath = false;
     std::shared_ptr<SourceLease> lease;
     ResourceFactory factory;
     PositionCodec positions;
-    QString systemFont, documentCachePath, userStyleSheetPath, coverPath;
+    QString systemFont, documentCachePath, userStyleSheetPath;
+    bool captureThumbnail = false;
     QString customPinsPath, dictionariesPath;
     QJsonObject pinnedAppearance, appearanceDefaults;
-    bool restartAtStart = false;
+    bool restartAtStart = false, keepPosition = false;
     bool printed = false;
     bool migrateKoboDocumentCache = false;
     ReaderMarkupRequest markup;
@@ -34,7 +36,7 @@ struct OpeningJob
     QJsonObject retainedSettings;
 
     // Each callback queues its work on the GUI thread and drops it there
-    // when the session has moved on. `coverReady` is empty when nobody wants the cover.
+    // when the session has moved on.
     OpeningProgress progress;
     std::function<void()> notifyReuse;
     std::function<void(QImage)> coverReady;
@@ -79,7 +81,7 @@ struct OpeningState
     std::shared_ptr<std::atomic_bool> contentRejected = std::make_shared<std::atomic_bool>(false);
     // The first readable text resource. Reading it checks that the host still serves the book.
     QString probe;
-    bool coverPublished = false;
+    QImage thumbnail;
     bool retainedHit = false;
     qint64 directoryMs = 0, hashMs = 0, modelMs = 0;
 };
@@ -104,7 +106,7 @@ void logOpeningPhases(const OpeningJob &job, const OpeningState &state);
 // Runs on the engine worker, inside an EngineJob.
 OpeningOutput runOpening(OpeningJob &job);
 
-// Defined in reader_session.cpp, which uses them for every later frame too.
+// Shared engine-worker queries for opening and subsequent frames.
 void captureChapters(ReaderFrame &result, Engine &engine,
                      const std::function<bool()> &current = {});
 BookmarkLocations captureBookmarkLocations(Engine &engine, const QStringList &positions,

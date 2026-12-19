@@ -62,6 +62,14 @@ void PagedText::setTextFont(const QFont &font)
     update();
 }
 
+void PagedText::setTextAlignment(Qt::Alignment alignment)
+{
+    cancelWordHold();
+    document.setAlignment(alignment);
+    stale = true;
+    update();
+}
+
 void PagedText::setMinimumLineHeight(int percent)
 {
     if (minimumLineHeight == percent)
@@ -113,9 +121,17 @@ void PagedText::setPage(int number)
     update();
 }
 
-void PagedText::fitWithPager(const QRect &available, int pagerHeight)
+int PagedText::pageStartPosition(int page) const
+{
+    ensureLayout();
+    return document.textPositionAtHeight((page < 0 ? current : page) * layoutSize.height());
+}
+
+void PagedText::fitWithPager(const QRect &available, int pagerHeight, int textPosition)
 {
     fitGeometry(available, pagerHeight);
+    if (textPosition >= 0)
+        setPage(document.heightAtTextPosition(textPosition) / layoutSize.height());
 }
 
 void PagedText::fitToContent(const QRect &available)

@@ -1,6 +1,6 @@
 # Diagnostics checks
 
-Label `diagnostics`. Build `mac-tests`, then run `ctest --preset mac -L diagnostics` from `platforms/desktop/`. `ctest --preset mac -N -L diagnostics` lists its tests.
+Label `diagnostics`. Build `mac-tests`, then run `ctest --preset mac -L diagnostics` from the repository root. `ctest --preset mac -N -L diagnostics` lists its tests.
 
 These checks cover the diagnostic log, its batches and limits, descriptor-exhaustion reports, crash reports, the storage diagnostics in the desktop app and the Kobo standby input guard and diagnostics. `platform.standby-input` and `platform.standby-diagnostics` run the Kobo standby code with injected reads, writes and hooks, in processes with and without verbose diagnostics. [Page-turn diagnostics](#page-turn-diagnostics) describes the events that these checks protect.
 
@@ -28,15 +28,19 @@ Use this reply when a contributor can try to reproduce a problem on their Kobo:
 - Normal logging, as in release builds, writes one `setting-changed` event for each reader setting that a user changes.
   - `setting` names the preference key. `previous` and `value` hold the old and new values when they are true/false, numbers or short lowercase choice tokens such as `bold` or `smart`. Other text values, such as font names, are logged by key only, so the log keeps no input text.
   - `restore_defaults` marks changes made by Restore defaults.
-  - The open-books-in-Kobalt choice in `config.json` is logged as `open_books_in_kobalt`, with `source` set to `kobalt` for Kobalt's Settings > System or `nickel` for Nickel's Reading Settings.
+  - The open-books-in-Kobalt choice in `config.json` is logged as `open_books_in_kobalt`, with `source` set to `kobalt` for Kobalt's Settings > System or `nickel` for Nickel's settings.
+  - The Standalone Mode choice is logged as `standalone_mode`. Standalone Mode also logs `standalone-tab-added`, `standalone-tab-tapped`, `standalone-open-requested` and `standalone-library-opened`, and `standalone-tab-unavailable`, `standalone-tab-no-layout` or `standalone-library-assets-unavailable` when it cannot add the tab or open the library.
+  - Manage Kobalt in Nickel's More > Settings logs `kobalt-settings-installed` when it replaces the About row and `kobalt-settings-opened` when it opens. `kobalt-settings-unavailable` names the missing part in `reason`: `row`, `symbols`, `signal`, `dialog` or `factory`.
   - A key that the preferences file did not hold yet is not logged, because the first save of Settings writes every key. A value that Settings corrects while it saves, such as an unavailable font, is logged as a change.
-  - Events are queued to the logging worker; the main thread does not wait for the log.
+  - While the reader accepts input, it queues events without waiting for the logging worker. When Qt quits, the reader stops accepting input even if the host keeps it visible. The worker finishes pending events before Qt destroys the application.
 
 `desktop.settingChangesLogged` turns on Zen mode, the Zen reading stats and, after a held press leaves Zen mode, Bold reading, and checks that each one is logged once with its old and new value, that unchanged keys are not logged and that no logged value is free text. The Kobo reader-choice event needs a device.
 
 ## Crash reports
 
 `model.crash-reports` crashes child processes. Register capture and stack scanning for ARM Linux run only on a Kobo, so read a report on a device after a crash to check them. On Linux, software-generated signals record the sender PID and UID, and synchronous faults record the fault address. Reports cannot capture `SIGKILL`.
+
+Kobo's crash dumper, `hindenburg`, writes its own `stack_NN.log` after a Nickel crash and after a freeze that the `sickel` watchdog ends with `killall -11 nickel`. Its failure reason is `Freeze` for a watchdog kill and `Crash` otherwise, and it adds all thread stacks, the kernel log and the syslog. A Kobalt report with `code: 0` and a root sender is usually that watchdog kill. `model.crash-reports` also checks the startup copy of these logs into `crash-reporting/`. Check a copy on a device after a real crash.
 
 Native position export and save events include a safe `error_code`; native saves also include `mapping_error_code` when mapping failed. Codes identify known errors without recording arbitrary error text. Book checkpoints retain the latest failure under `native_writeback_failure`, including after a successful save. State and session reports remain replacement snapshots, and the event log retains its existing rotation limits.
 
@@ -62,7 +66,7 @@ Native position export and save events include a safe `error_code`; native saves
 - Opening spans separate setup, waiting and first paint.
   - Opening diagnostics split synchronous presentation setup (`reader-presentation-setup`) from its total asynchronous wait (`reader-presentation-wait`).
   - A nested span, `reader-annotation-presentation`, covers annotation preparation.
-  - After the wait, `reader-polish` covers any style-sheet polish that the window build left, `reader-show` the first show with its layout and window creation, and `reader-first-paints` the deferred paints before the opening view goes. `reader-presentation-wait` ends after the annotations are prepared.
+  - After the wait, `reader-show` covers the first show with its polish and layout, and `reader-first-paints` covers the deferred paints just before the opening view closes. Where Nickel shows the reader as a page, the page is pushed empty before the reader window is built (`nickel-page-opened`), and the reader is built as its child: a reader that moved into the page after it was built had every widget polished again at each move. That push is part of `window_ms`. `reader-presentation-wait` ends after the annotations are prepared.
   - `page-estimate-words` and `page-estimate-chapters` separate word counting and chapter-page publication from the estimate steps.
   - These spans use the existing detailed `operation-start` and `operation-end` records. Their durations can overlap; do not add nested durations together.
 
@@ -74,7 +78,7 @@ Native position export and save events include a safe `error_code`; native saves
   - Ignored gestures do not extend the window. This filter does not cancel a genuine later retry or diagnose an initial stall.
 
 - Render events follow a page through the worker and GUI.
-  - `render-end` gives `move_ms` for the appearance, turn or jump and `capture_ms` for the frame, with the steps of the capture in `capture` (`image_ms`, `markup_ms`, `links_ms`, `state_ms`, `position_ms`, `chapters_ms`).
+  - `render-end` gives `move_ms` for the appearance, turn or jump and `capture_ms` for the frame, with the steps of the capture in `capture` (`image_ms`, `markup_ms`, `links_ms`, `state_ms`, `position_ms`, `chapters_ms`, and `page_start_ms` for the start of the page and its printed page label).
   - `image_cached` is true when idle work drew the page before the render, and `damage_prepared` when idle work found its changed rectangle.
   - The idle work that prepares the Hybrid switch to the whole book is `Whole-book turn` in `engine-work-start` and `engine-work-end`.
   - `render-queued`, `render-start`, `render-end`, `frame-ready`, `page-paint-start` and `page-turn-painted` trace a render through the worker and GUI. `page-turn-painted` also says with `whole_book` whether the page came from Hybrid's whole-book layout.
@@ -86,6 +90,7 @@ Native position export and save events include a safe `error_code`; native saves
   - A transaction span can include a rollback and is not a success report. Existing result events retain save and render failures.
 
 - Display events distinguish flush return from driver completion.
+  - On firmware 4, `rotation-blank-skipped` records when the display hook skips the empty mxcfb v2 frame during a quarter turn. It does not measure the physical panel.
   - Display-flush spans end when the native flush returns. This does not establish universal physical panel completion.
   - A successful supported animation emits `display-complete` after its final driver completion wait. Ordinary and passthrough refreshes keep their native behavior.
   - Input delivery timestamps are not physical sensor timestamps unless the platform supplies them.
@@ -95,6 +100,14 @@ Native position export and save events include a safe `error_code`; native saves
   - `power-observer` reports the available signals and optional native suspend hooks.
   - Native suspend operation spans bracket `suspendDevice` and `suspendDeviceWithAlarm`; entry means a suspend call was attempted, not proof the kernel suspended.
   - Clock differences can corroborate time spent suspended. These events do not report every CPU frequency transition.
+  - Each run of rejected standby checks logs `standby-refused` with the first blocking reason. A change of reason or a permitted check logs `standby-refusal-end` with the reason and attempt count. `nickel` means the firmware refused before Kobalt checked. Kobalt reports its own holds, including recent touch, the Disable standby setting, engine work, network sync and pending saves.
+  - On Clara BW firmware 4.46.23852, enable Nickel's `powermanager` debug category and run `adb -d shell 'logread | grep -i "will veto suspend"'` after a standby attempt. The message names the manager. `WirelessManager` vetoes when the Wi-Fi interface is up or its enabler is active. `BluetoothManager` vetoes when the adapter's `Powered` property is true, even without a connected device. Kobalt's `bluetooth-status` event reports the radio and connection state that Kobalt sees. The first report can show no connection while Kobalt is still loading the list of connected devices.
+
+- A visible reader refuses standby in `canSuspend` while touch input is recent, on Qt5 and Qt6.
+  - The touch read hook records the time of each successful read. On Qt6 it records only this time, without guard acquisitions. The check uses only this timestamp, so it always ends 1 s after the last read.
+  - `standby-refused` starts each run of refusals, with `reason` `recent-touch` and `touch_age_ms`. `standby-refusal-end` ends the run, with `attempts`. Refusals inside a run add no events.
+  - If the read hook is missing, no touch time is recorded and native behavior remains.
+  - `platform.native-lifecycle` and `platform.standby-input` check the window with an injected clock. Hardware validation must establish that a long touch no longer freezes the reader and that standby resumes after it.
 
 - The Qt5 reader guard checks input immediately before Nickel writes `mem` to `/sys/power/state`. It applies only inside a native suspend call while Kobalt has a visible, active reader.
   - It defers that attempt if touch acquisition advanced during preparation, if touch, mouse, key or wheel input is queued in Qt, or if touch acquisition occurred within the last 200 ms.
@@ -213,19 +226,9 @@ Include one deliberate sleep/wake check and a later quiet reading interval in th
 
 ## Native tile cover capture
 
-- Tile cover capture depends on the native capture and invalidation hooks.
-  - Native tile cover reuse is enabled at startup when all required capture and invalidation hooks are available. No profile marker is required.
-  - The optional hooks retain one shared image reference per native tile.
-  - Content changes, image invalidation and generated default covers discard that reference. Nested image assignments keep the newest image, and guarded widget references handle deletion during native callbacks.
-  - The opening uses a cover only when exactly one visible tile matches the book and image identities. Capture performs no cover-file reads on the interface thread.
+The integrated Kobo reader skips the cover lookup for a book already prepared in memory. For other books it can share an image that Nickel has already decoded for a visible tile. All capture and invalidation hooks must be available. The image can have any aspect ratio, up to 786,432 pixels. The book and image identities must match exactly one visible tile. With no match, a generated placeholder, missing hooks or an ambiguous match, Kobalt tries the book’s `N3_LIBRARY_GRID` file. It rejects files over 128 KiB and images wider or taller than 512 pixels before decoding. A missing, invalid or oversized thumbnail leaves the logo in place. The loading screen never requests `N3_FULL`.
 
-- Tile cover events trace the image through the first paint.
-  - `tile-cover-probe-ready` reports the installed hooks. `tile-cover-probe-assigned`, `tile-cover-probe-snapshot`, `tile-cover-probe-seeded` and `tile-cover-probe-first-paint` report dimensions and process-local image keys without book identifiers.
-  - Matching nonzero keys show that the assigned image reached the first loading paint.
-  - An empty or ambiguous snapshot uses the existing loading path.
-  - Larger covers from the disk worker or publication can replace the initial thumbnail. Images with fewer source pixels per painted pixel do not replace sharper covers.
-  - The cover surface compares its fitted pixels and skips unchanged images. Changed images damage only the old and new cover bounds and request a partial refresh.
-  - Run `ui.openingCoverLayout`, `ui.openingCoverUpgrade`, `ui.openingCoverDamage` and both Kobo SDK adapter checks after changing this path.
+`tile-cover-probe-ready` reports the available hooks. Compare the dimensions and process-local image keys in `tile-cover-probe-assigned` and `tile-cover-probe-snapshot` to check reuse. Neither event identifies the book. A snapshot does not measure a physical refresh.
 
 ## Desktop engine monitor
 

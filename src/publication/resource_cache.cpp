@@ -1,10 +1,11 @@
 #include "support/qt_compat.h"
 #include "support/strings.h"
 #include "resource_cache.h"
-#include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QtEndian>
 #include <algorithm>
 #include <cstring>
+#include <zlib.h>
 
 namespace kobalt {
 ResourceCache::ResourceCache(QStringList names, Loader loader,
@@ -41,6 +42,7 @@ std::shared_ptr<ResourceCache> ResourceCache::fresh() const
 {
     auto result = std::make_shared<ResourceCache>(
             names_, Access{ loader_, cancelled_, transferStatistics_, imageProbe_ });
+    result->checkedLoader_ = checkedLoader_;
     result->fingerprints_ = fingerprints_;
     return result;
 }
@@ -59,6 +61,7 @@ bool ResourceCache::rebind(const ResourceCache &fresh)
     releaseBytes();
     imageSizes_.clear();
     loader_ = fresh.loader_;
+    checkedLoader_ = fresh.checkedLoader_;
     cancelled_ = fresh.cancelled_;
     transferStatistics_ = fresh.transferStatistics_;
     imageProbe_ = fresh.imageProbe_;
@@ -86,13 +89,16 @@ QSize ResourceCache::deferredImageSize(const QString &name)
 
 bool ResourceCache::imageReady(const QString &name)
 {
-    if (cancelled_ && cancelled_())
+    if (cancelled_ && cancelled_()) {
+        ++unreadyImageRequests_;
         return false;
+    }
     if (readyImages_.contains(name) || failedImages_.contains(name)
         || entries_.find(name) != entries_.end())
         return true;
     if (!pendingImages_.contains(name))
         pendingImages_.append(name);
+    ++unreadyImageRequests_;
     return false;
 }
 
@@ -139,7 +145,175 @@ void ResourceCache::releaseBytes()
     pendingImages_.clear();
     failedImages_.clear();
     imageError_.clear();
+    decoded_.clear();
+    decodedBytes_ = 0;
+    inversionVerdicts_.clear();
     ++imageRevision_;
+    ++imageReleases_;
+}
+
+qint64 ResourceCache::purgeDecoded(qint64 bytes)
+{
+    qint64 freed = 0;
+    while (!decoded_.empty() && (bytes < 0 || freed < bytes)) {
+        const auto victim = decodedVictim({});
+        const qint64 size = qint64(victim->pixels->size()) * 4;
+        freed += size;
+        decodedBytes_ -= size;
+        decoded_.erase(victim);
+    }
+    return freed;
+}
+
+void ResourceCache::clearDecoded()
+{
+    decoded_.clear();
+    decodedBytes_ = 0;
+    inversionVerdicts_.clear();
+}
+
+int ResourceCache::inversionVerdict(const QString &name) const
+{
+    const auto found = inversionVerdicts_.constFind(name);
+    return found == inversionVerdicts_.constEnd() ? -1 : int(found.value());
+}
+
+void ResourceCache::keepInversionVerdict(const QString &name, bool invert)
+{
+    if (inversionVerdicts_.size() >= 1024)
+        inversionVerdicts_.clear();
+    inversionVerdicts_.insert(name, invert);
+}
+
+ResourceCache::DecodedPixels ResourceCache::decodedImage(const QString &name, QSize size)
+{
+    if (!decodedBudget_ || keptPixelsPaused_)
+        return {};
+    for (auto it = decoded_.begin(); it != decoded_.end(); ++it) {
+        if (it->name != name || it->size != size)
+            continue;
+        if (it != decoded_.begin())
+            decoded_.splice(decoded_.begin(), decoded_, it);
+        ++decodedHits_;
+        return decoded_.front().pixels;
+    }
+    return {};
+}
+
+void ResourceCache::keepDecodedImage(const QString &name, QSize size, DecodedPixels pixels,
+                                     const QString &chapter)
+{
+    // Each image offered here was decoded: a draw that found none kept.
+    if (pixels && !pixels->empty())
+        ++decodedMisses_;
+    storeDecoded(name, size, std::move(pixels), chapter);
+}
+
+void ResourceCache::storeDecoded(const QString &name, QSize size, DecodedPixels pixels,
+                                 const QString &chapter, bool growth)
+{
+    if (growth && growthPauses_->load() > 0)
+        return;
+    const qint64 bytes = pixels ? qint64(pixels->size()) * 4 : 0;
+    if (!bytes || bytes > decodedLimit())
+        return;
+    for (auto it = decoded_.begin(); it != decoded_.end(); ++it) {
+        if (it->name == name && it->size == size) {
+            decodedBytes_ -= qint64(it->pixels->size()) * 4;
+            decoded_.erase(it);
+            break;
+        }
+    }
+    trimDecoded(bytes, name);
+    decoded_.push_front({ name, size, std::move(pixels), chapter });
+    decodedBytes_ += bytes;
+}
+
+void ResourceCache::keepDecodedImages(const ResourceCache &other)
+{
+    if (this == &other || names_ != other.names_ || !decodedBudget_)
+        return;
+    preferredDecoded_ += other.preferredDecoded_;
+    for (auto it = other.inversionVerdicts_.constBegin(); it != other.inversionVerdicts_.constEnd();
+         ++it)
+        if (!inversionVerdicts_.contains(it.key()))
+            inversionVerdicts_.insert(it.key(), it.value());
+    decodedMemoryLimit_ = other.decodedMemoryLimit_;
+    // Oldest first, so the most recently drawn image stays in front.
+    for (auto it = other.decoded_.rbegin(); it != other.decoded_.rend(); ++it) {
+        const bool known = std::any_of(decoded_.begin(), decoded_.end(), [&](const Decoded &d) {
+            return d.name == it->name && d.size == it->size;
+        });
+        // Moving images over is not growth: a build does not stop it.
+        if (!known)
+            storeDecoded(it->name, it->size, it->pixels, it->chapter, false);
+    }
+    growthPauses_ = other.growthPauses_;
+}
+
+void ResourceCache::setDecodedBudget(qint64 bytes)
+{
+    decodedBudget_ = qMax(qint64(0), bytes);
+    trimDecoded(0);
+}
+
+void ResourceCache::setDecodedMemoryLimit(qint64 bytes)
+{
+    decodedMemoryLimit_ = bytes;
+    trimDecoded(0);
+}
+
+void ResourceCache::setPreferredDecodedImages(QSet<QString> names)
+{
+    preferredDecoded_ = std::move(names);
+}
+
+qint64 ResourceCache::decodedLimit() const
+{
+    return decodedMemoryLimit_ < 0 ? decodedBudget_
+                                   : qMin(decodedBudget_, qMax(qint64(0), decodedMemoryLimit_));
+}
+
+// The image to drop first: one kept at another size than a newer copy of
+// it, as after a change of margins, also of a bookmarked image; then the
+// least recently drawn outside the current spine item, then inside it;
+// images on bookmarked pages last. `incoming` is an
+// image about to be kept at a new size.
+std::list<ResourceCache::Decoded>::iterator ResourceCache::decodedVictim(const QString &incoming)
+{
+    QSet<QString> seen;
+    if (!incoming.isEmpty())
+        seen.insert(incoming);
+    auto older = decoded_.end();
+    for (auto it = decoded_.begin(); it != decoded_.end(); ++it) {
+        if (seen.contains(it->name)) {
+            older = it;
+        } else {
+            seen.insert(it->name);
+        }
+    }
+    if (older != decoded_.end())
+        return older;
+    // The least recently drawn image of another spine item, then of this one.
+    for (const bool elsewhere : { true, false }) {
+        for (auto it = decoded_.end(); it != decoded_.begin();) {
+            --it;
+            if (preferredDecoded_.contains(it->name))
+                continue;
+            if (!elsewhere || it->chapter.isEmpty() || it->chapter != currentChapter_)
+                return it;
+        }
+    }
+    return std::prev(decoded_.end());
+}
+
+void ResourceCache::trimDecoded(qint64 room, const QString &incoming)
+{
+    while (!decoded_.empty() && decodedBytes_ + room > decodedLimit()) {
+        const auto victim = decodedVictim(incoming);
+        decodedBytes_ -= qint64(victim->pixels->size()) * 4;
+        decoded_.erase(victim);
+    }
 }
 
 void ResourceCache::evict()
@@ -163,13 +337,14 @@ bool ResourceCache::resumeAfterInspection()
 
 ResourceCache::Entry *ResourceCache::ensure(const QString &name, qint64 limit)
 {
+    // Keep the first failure: a cancel after a real failure must not hide it.
+    if (!error_.isEmpty())
+        return nullptr;
     if (cancelled_ && cancelled_()) {
         error_ = strings::get("error.reading_session_closed");
         failure_ = Failure::Cancelled;
         return nullptr;
     }
-    if (!error_.isEmpty())
-        return nullptr;
     if (failedImages_.contains(name))
         return nullptr;
     limit = qBound(qint64(0), limit, budgetBytes);
@@ -187,56 +362,65 @@ ResourceCache::Entry *ResourceCache::ensure(const QString &name, qint64 limit)
     if (!contains(name))
         return nullptr;
     Entry pending;
-    QCryptographicHash fingerprint(QCryptographicHash::Sha256);
+    // The fingerprint tells a changed member from the one read before: its
+    // CRC-32 and its size. It is no defence against a crafted file. A loader
+    // that already checked the bytes against a CRC-32 supplies that value,
+    // which is the same number. For every other loader the cache computes it.
+    MemberCrc member;
+    uLong computed = crc32(0L, Z_NULL, 0);
     QString failure;
     Failure cause = Failure::None;
     ++loads_;
     QElapsedTimer transfer;
     transfer.start();
-    const bool loaded = loader_(
-            name,
-            [&](const char *data, qint64 count) {
-                if (!failure.isEmpty())
-                    return false;
-                if (count < 0 || count > limit - pending.size) {
-                    failure = limit == budgetBytes
-                            ? strings::get("error.a_book_resource_exceeds_the_32_mib_limit")
-                            : strings::get("error.resource_exceeds_inspection_limit");
-                    cause = Failure::Limit;
-                    return false;
-                }
-                if (cancelled_ && cancelled_()) {
-                    failure = strings::get("error.reading_session_closed");
-                    cause = Failure::Cancelled;
-                    return false;
-                }
-                fingerprint.addData(QByteArray::fromRawData(data, count));
-                transferred_ += count;
-                while (count) {
-                    const auto offset = pending.size % blockBytes;
-                    if (!offset) {
-                        while (allocated_ + blockBytes > budgetBytes && !recent_.empty())
-                            evict();
-                        // Reads stop at size; unused bytes need no initialization.
-                        pending.blocks.emplace_back(new char[size_t(blockBytes)]);
-                        pending.capacity += blockBytes;
-                        allocated_ += blockBytes;
-                        peak_ = qMax(peak_, allocated_);
-                    }
-                    const auto length = qMin(count, blockBytes - offset);
-                    std::memcpy(pending.blocks.back().get() + offset, data, size_t(length));
-                    data += length;
-                    count -= length;
-                    pending.size += length;
-                }
-                return true;
-            },
-            &error_);
+    const Sink sink = [&](const char *data, qint64 count) {
+        if (!failure.isEmpty())
+            return false;
+        if (count < 0 || count > limit - pending.size) {
+            failure = limit == budgetBytes
+                    ? strings::get("error.a_book_resource_exceeds_the_32_mib_limit")
+                    : strings::get("error.resource_exceeds_inspection_limit");
+            cause = Failure::Limit;
+            return false;
+        }
+        if (cancelled_ && cancelled_()) {
+            failure = strings::get("error.reading_session_closed");
+            cause = Failure::Cancelled;
+            return false;
+        }
+        // The limit above keeps count far below the range of uInt.
+        if (!member.known)
+            computed = crc32(computed, reinterpret_cast<const Bytef *>(data), uInt(count));
+        transferred_ += count;
+        while (count) {
+            const auto offset = pending.size % blockBytes;
+            if (!offset) {
+                while (allocated_ + blockBytes > budgetBytes && !recent_.empty())
+                    evict();
+                // Reads stop at size; unused bytes need no initialization.
+                pending.blocks.emplace_back(new char[size_t(blockBytes)]);
+                pending.capacity += blockBytes;
+                allocated_ += blockBytes;
+                peak_ = qMax(peak_, allocated_);
+            }
+            const auto length = qMin(count, blockBytes - offset);
+            std::memcpy(pending.blocks.back().get() + offset, data, size_t(length));
+            data += length;
+            count -= length;
+            pending.size += length;
+        }
+        return true;
+    };
+    const bool loaded = checkedLoader_ ? checkedLoader_(name, sink, &error_, &member)
+                                       : loader_(name, sink, &error_);
     if (cancelled_ && cancelled_()) {
         failure = strings::get("error.reading_session_closed");
         cause = Failure::Cancelled;
     }
-    const auto digest = fingerprint.result();
+    QByteArray digest(12, Qt::Uninitialized);
+    auto *digestBytes = reinterpret_cast<uchar *>(digest.data());
+    qToLittleEndian<quint32>(member.known ? member.crc : quint32(computed), digestBytes);
+    qToLittleEndian<quint64>(quint64(pending.size), digestBytes + 4);
     const auto previous = fingerprints_.find(name);
     if (loaded && failure.isEmpty() && previous != fingerprints_.end()
         && previous->second != digest) {
@@ -323,19 +507,33 @@ qint64 ResourceCache::read(const QString &name, qint64 offset, void *buffer, qin
 
 QJsonObject ResourceCache::statistics() const
 {
-    QJsonObject result = kobalt::qt::object({ { "budget_bytes", budgetBytes },
-                                              { "allocated_bytes", allocated_ },
-                                              { "peak_bytes", peak_ },
-                                              { "transferred_bytes", transferred_ },
-                                              { "loads", loads_ },
-                                              { "evictions", evictions_ },
-                                              { "pending_images", pendingImages_.size() },
-                                              { "ready_images", readyImages_.size() },
-                                              { "failed_images", failedImages_.size() },
-                                              { "image_error", imageError_ },
-                                              { "resource_count", names_.size() },
-                                              { "loaded_resources", qint64(fingerprints_.size()) },
-                                              { "load_ms", double(loadNs_) / 1000000.0 } });
+    QJsonObject result = kobalt::qt::object(
+            { { "budget_bytes", budgetBytes },
+              { "allocated_bytes", allocated_ },
+              { "peak_bytes", peak_ },
+              { "transferred_bytes", transferred_ },
+              { "loads", loads_ },
+              { "evictions", evictions_ },
+              { "pending_images", pendingImages_.size() },
+              { "ready_images", readyImages_.size() },
+              { "failed_images", failedImages_.size() },
+              { "image_error", imageError_ },
+              { "resource_count", names_.size() },
+              { "loaded_resources", qint64(fingerprints_.size()) },
+              { "load_ms", double(loadNs_) / 1000000.0 },
+              { "decoded_images", qint64(decoded_.size()) },
+              { "decoded_bytes", decodedBytes_ },
+              { "decoded_hits", decodedHits_ },
+              { "decoded_misses", decodedMisses_ },
+              { "decoded_limit",
+                decodedLimit() == std::numeric_limits<qint64>::max() ? qint64(-1)
+                                                                     : decodedLimit() },
+              { "decoded_paused", growthPauses_->load() > 0 },
+              { "decoded_preferred", qint64(preferredDecoded_.size()) },
+              { "decoded_elsewhere",
+                qint64(std::count_if(decoded_.begin(), decoded_.end(), [this](const Decoded &d) {
+                    return !d.chapter.isEmpty() && d.chapter != currentChapter_;
+                })) } });
     if (transferStatistics_) {
         const auto transfer = transferStatistics_();
         for (auto at = transfer.begin(); at != transfer.end(); ++at)

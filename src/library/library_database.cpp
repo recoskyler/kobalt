@@ -1,8 +1,10 @@
 #include "library_index.h"
+#include "support/qt_compat.h"
 #include "storage/profile_database.h"
 #include "storage/reader_storage.h"
 #include <QCryptographicHash>
 #include <QFile>
+#include <QSet>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QVariant>
@@ -21,12 +23,6 @@ bool textColumn(int column)
 bool boolColumn(int column)
 {
     return column == 14 || column == 16;
-}
-
-QString text(const QVariant &value)
-{
-    const auto bytes = QByteArray(" ") + value.toByteArray();
-    return QString::fromUtf8(bytes.constData(), bytes.size()).mid(1);
 }
 
 QJsonObject options(const Settings &settings)
@@ -110,18 +106,9 @@ bool saveFolders(QSqlDatabase &db, const QVector<Folder> &folders)
     return true;
 }
 
-bool saveRows(QSqlDatabase &db, const Index &index)
+bool saveBooks(QSqlDatabase &db, const QMap<QString, Book> &books, const QList<QByteArray> &removed)
 {
     QSqlQuery query(db);
-    if (!query.exec("SELECT CAST(key AS BLOB) FROM library_books"))
-        return false;
-    QList<QByteArray> removed;
-    while (query.next())
-        if (!index.books.contains(text(query.value(0))))
-            removed.append(query.value(0).toByteArray());
-    if (query.lastError().isValid())
-        return false;
-    query.finish();
     if (!removed.isEmpty() && !query.prepare("DELETE FROM library_books WHERE key=CAST(? AS TEXT)"))
         return false;
     for (const auto &key : removed) {
@@ -129,6 +116,8 @@ bool saveRows(QSqlDatabase &db, const Index &index)
         if (!query.exec())
             return false;
     }
+    if (books.isEmpty())
+        return true;
     QStringList columns, placeholders, matches;
     for (int i = 0; i < fields.size(); ++i) {
         columns.append(fields[i]);
@@ -138,20 +127,17 @@ bool saveRows(QSqlDatabase &db, const Index &index)
     const auto statement = "INSERT OR REPLACE INTO library_books(" + columns.join(',') + ") SELECT "
             + placeholders.join(',') + " WHERE NOT EXISTS(SELECT 1 FROM library_books WHERE "
             + matches.join(" AND ") + ')';
-    if (!index.books.isEmpty() && !query.prepare(statement))
+    if (!query.prepare(statement))
         return false;
-    for (const auto &book : index.books) {
+    for (const auto &book : books) {
         const auto object = book.json();
         int parameter = 0;
         for (int repeat = 0; repeat < 2; ++repeat)
             for (int i = 0; i < fields.size(); ++i) {
                 const auto value = object.value(fields[i]);
-                if (textColumn(i)) {
-                    auto bytes = value.toString().toUtf8();
-                    if (bytes.isNull())
-                        bytes = QByteArray("");
-                    query.bindValue(parameter++, bytes);
-                } else if (boolColumn(i))
+                if (textColumn(i))
+                    query.bindValue(parameter++, storage::profileBytes(value.toString()));
+                else if (boolColumn(i))
                     query.bindValue(parameter++, value.toBool() ? 1 : 0);
                 else
                     query.bindValue(parameter++, value.toDouble());
@@ -159,9 +145,51 @@ bool saveRows(QSqlDatabase &db, const Index &index)
         if (!query.exec())
             return false;
     }
-    return saveFolders(db, index.folders);
+    return true;
+}
+
+bool saveRows(QSqlDatabase &db, const Index &index)
+{
+    QSqlQuery query(db);
+    if (!query.exec("SELECT CAST(key AS BLOB) FROM library_books"))
+        return false;
+    QList<QByteArray> removed;
+    while (query.next())
+        if (!index.books.contains(storage::profileText(query.value(0))))
+            removed.append(query.value(0).toByteArray());
+    if (query.lastError().isValid())
+        return false;
+    query.finish();
+    return saveBooks(db, index.books, removed) && saveFolders(db, index.folders);
 }
 } // namespace
+
+Book Book::fromDatabaseRow(const QSqlQuery &row)
+{
+    // Column order follows fields above. Read text as bytes to preserve embedded
+    // NULs and leading byte order marks with both versions of Qt.
+    Book book;
+    book.key = storage::profileText(row.value(0));
+    book.folder = storage::profileText(row.value(1));
+    book.name = storage::profileText(row.value(2));
+    book.title = storage::profileText(row.value(3));
+    book.author = storage::profileText(row.value(4));
+    book.cover = storage::profileText(row.value(5));
+    book.series = storage::profileText(row.value(6));
+    book.seriesIndex = row.value(7).toDouble();
+    book.size = qint64(row.value(8).toDouble());
+    book.modified = qint64(row.value(9).toDouble());
+    book.added = qint64(row.value(10).toDouble());
+    book.opened = qint64(row.value(11).toDouble());
+    // Existing catalogues use the JSON integer rules: a fractional or
+    // out-of-range value defaults to zero.
+    book.metadata = QJsonValue(row.value(12).toDouble()).toInt();
+    book.percent = QJsonValue(row.value(13).toDouble()).toInt();
+    book.finished = row.value(14).toBool();
+    book.hidden = row.value(16).toBool();
+    book.normalizeStoredFields(storage::profileText(row.value(15)));
+    return book;
+}
 
 bool Index::loadDatabase(const QString &directory)
 {
@@ -170,6 +198,7 @@ bool Index::loadDatabase(const QString &directory)
     bool imported = false;
     const bool ok = storage::profileTransaction(directory, [&](QSqlDatabase &db) {
         QSqlQuery query(db);
+        query.setForwardOnly(true);
         if (!query.exec("SELECT format FROM profile_state WHERE name='library'"))
             return false;
         const bool exists = query.next();
@@ -220,8 +249,12 @@ bool Index::loadDatabase(const QString &directory)
             if (!query.exec(
                         "SELECT CAST(key AS BLOB),CAST(label AS BLOB) FROM library_folders ORDER BY ordinal"))
                 return false;
-            while (query.next())
-                loaded.folders.append({ text(query.value(0)), text(query.value(1)) });
+            QSet<QString> folderKeys;
+            while (query.next()) {
+                const auto key = storage::profileText(query.value(0));
+                folderKeys.insert(key);
+                loaded.folders.append({ key, storage::profileText(query.value(1)) });
+            }
             if (query.lastError().isValid())
                 return false;
             query.finish();
@@ -231,18 +264,9 @@ bool Index::loadDatabase(const QString &directory)
             if (!query.exec("SELECT " + columns.join(',') + " FROM library_books"))
                 return false;
             while (query.next()) {
-                QJsonObject object;
-                for (int i = 0; i < fields.size(); ++i) {
-                    if (textColumn(i))
-                        object[fields[i]] = text(query.value(i));
-                    else if (boolColumn(i))
-                        object[fields[i]] = query.value(i).toBool();
-                    else
-                        object[fields[i]] = query.value(i).toDouble();
-                }
-                auto book = Book::fromJson(object);
+                auto book = Book::fromDatabaseRow(query);
                 if (book.key.isEmpty()
-                    || (!book.folder.isEmpty() && !loaded.hasFolder(book.folder)))
+                    || (!book.folder.isEmpty() && !folderKeys.contains(book.folder)))
                     return false;
                 loaded.books.insert(book.key, book);
             }
@@ -261,7 +285,8 @@ bool Index::loadDatabase(const QString &directory)
     return true;
 }
 
-bool Index::saveDatabase(const QString &directory) const
+namespace {
+bool saveSettings(const QString &directory, const Settings &settings)
 {
     auto preferences = storage::readPreferences(directory + "/reader-settings.json");
     if (preferences.status != storage::ReadStatus::Ok
@@ -274,12 +299,40 @@ bool Index::saveDatabase(const QString &directory) const
         updated[it.key()] = it.value();
     if (updated != known
         && !storage::updatePreferences(directory + "/reader-settings.json",
-                                       { { "library", known } }, { { "library", updated } }))
+                                       qt::object({ { "library", known } }),
+                                       qt::object({ { "library", updated } })))
         return false;
+    return true;
+}
+
+bool supportedCatalogue(QSqlDatabase &db)
+{
+    QSqlQuery query(db);
+    return query.exec("SELECT format FROM profile_state WHERE name='library'") && query.next()
+            && query.value(0).toInt() == 1;
+}
+} // namespace
+
+bool Index::saveDatabase(const QString &directory) const
+{
+    return saveSettings(directory, settings)
+            && storage::profileTransaction(directory, [&](QSqlDatabase &db) {
+                   return supportedCatalogue(db) && saveRows(db, *this);
+               });
+}
+
+bool CatalogueChanges::saveDatabase(const QString &directory) const
+{
+    if (settingsChanged && !saveSettings(directory, settings))
+        return false;
+    if (books.isEmpty() && removedBooks.isEmpty() && !foldersChanged)
+        return true;
     return storage::profileTransaction(directory, [&](QSqlDatabase &db) {
-        QSqlQuery query(db);
-        return query.exec("SELECT format FROM profile_state WHERE name='library'") && query.next()
-                && query.value(0).toInt() == 1 && saveRows(db, *this);
+        QList<QByteArray> removed;
+        for (const auto &key : removedBooks)
+            removed.append(storage::profileBytes(key));
+        return supportedCatalogue(db) && saveBooks(db, books, removed)
+                && (!foldersChanged || saveFolders(db, folders));
     });
 }
 } // namespace kobalt::library

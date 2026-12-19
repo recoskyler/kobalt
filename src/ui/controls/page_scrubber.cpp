@@ -1,13 +1,13 @@
-#include "reading/reading_progress.h"
+#include "support/page_labels.h"
 #include "page_scrubber.h"
-#include "render/bookmark_paint.h"
+#include "page_thumbnail.h"
 #include "buttons.h"
 #include "panels.h"
 #include "text.h"
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
 #include "support/percentage_text.h"
 #include "ui/input/input.h"
@@ -20,30 +20,6 @@ namespace kobalt::ui {
 namespace scrubber = metrics::scrubber;
 
 namespace {
-// Both card sizes hang the ribbon from the page border.
-void paintThumbnail(QPainter &painter, const QRect &card, const QImage &image, bool bookmarked,
-                    const QColor &ink)
-{
-    if (image.isNull()) {
-        return;
-    }
-    const QRect room = card.adjusted(scrubber::padding, scrubber::padding, -scrubber::padding,
-                                     -scrubber::padding);
-    const QSize fitted = image.size().scaled(room.size(), Qt::KeepAspectRatio);
-    const QRect target(room.center() - QPoint(fitted.width() / 2, fitted.height() / 2), fitted);
-    // Ordinary cards already have fitted pixels. Oversized desktop previews
-    // keep the bounded master and use smooth sampling without a larger cache.
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, target.size() != image.size());
-    painter.drawImage(target, image);
-    if (bookmarked) {
-        const qreal width = fitted.width() * .036;
-        render::paintBookmarkRibbon(painter,
-                                    QRectF(target.right() - fitted.width() * .03 - width,
-                                           card.top(), width, fitted.height() * .045),
-                                    ink);
-    }
-}
-
 constexpr int initialZoomMaximumSpan = 1000;
 constexpr int zoomScales[] = { 1, 2, 4, 8, 16, 24, 36 };
 constexpr int lastZoomLevel = sizeof(zoomScales) / sizeof(zoomScales[0]) - 1;
@@ -100,41 +76,6 @@ private:
 
 } // namespace
 
-class PageThumbnail : public Button
-{
-public:
-    using Button::Button;
-
-    // Keep only the fitted side image here. PageScrubber owns the promotion masters.
-    void setImage(const QImage &source)
-    {
-        image = {};
-        if (!source.isNull()) {
-            const QSize room = rect().adjusted(scrubber::padding, scrubber::padding,
-                                               -scrubber::padding, -scrubber::padding)
-                                       .size();
-            const QSize fitted = source.size().scaled(room, Qt::KeepAspectRatio);
-            image = fitted.width() <= 1024 && fitted.height() <= 1024
-                    ? source.scaled(fitted, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                    : source;
-        }
-    }
-
-    QImage image;
-    bool bookmarked = false;
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter painter(this);
-        painter.fillRect(rect(), palette().color(QPalette::Base));
-        paintEdges(painter, rect(),
-                   Edges(Qt::TopEdge) | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge,
-                   palette().color(QPalette::Text));
-        paintThumbnail(painter, rect(), image, bookmarked, palette().color(QPalette::Text));
-    }
-};
-
 PageScrubber::PageScrubber(QWidget *parent)
     : QWidget(parent), position(new SettingSlider(this, 0, 0))
 {
@@ -154,7 +95,7 @@ PageScrubber::PageScrubber(QWidget *parent)
     preceding->setAccessibleName(strings::get("common.previous_page"));
     following->setAccessibleName(strings::get("common.next_page"));
     for (auto *thumbnail : { preceding, following }) {
-        readerStyle(thumbnail, "QPushButton{border:none;padding:0;min-height:0;}");
+        setLook(thumbnail, Look().unedged().padded(0).minimumHeight(0));
         thumbnail->installEventFilter(this);
         thumbnail->hide();
     }
@@ -185,13 +126,12 @@ PageScrubber::PageScrubber(QWidget *parent)
         result->setPaintMode(ButtonPaintMode::ToolbarCell);
         buttonIcon(result, icon);
         result->setIconSize(QSize(metrics::control::iconSize, metrics::control::iconSize));
-        readerStyle(result, "QPushButton{border:none;padding:0;min-height:0;}");
+        setLook(result, Look().unedged().padded(0).minimumHeight(0));
         return result;
     };
     auto *back = button("navigationPrevious", ControlIcon::Previous,
                         strings::get("common.previous_page"));
-    auto *forward =
-            button("navigationNext", ControlIcon::Next, strings::get("common.next_page"));
+    auto *forward = button("navigationNext", ControlIcon::Next, strings::get("common.next_page"));
     previous = back;
     next = forward;
     zoomOut = button("scrubberZoomOut", ControlIcon::Minus, strings::get("reader.zoom_out"));
@@ -255,9 +195,7 @@ PageScrubber::PageScrubber(QWidget *parent)
     chapterLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     chapterLabel->setAlignment(Qt::AlignCenter);
     captionLabel(chapterLabel, scrubber::text);
-    readerStyle(chapterLabel,
-                "QLabel{" + styles::caption(scrubber::text)
-                        + "background:transparent;color:palette(window-text);}");
+    setLook(chapterLabel, looks::caption(scrubber::text).inked(Tone::Ink));
     chapterLabel->hide();
     overviewRule = new Panel(this, Qt::LeftEdge);
     overviewRule->setSoftEdges(true);
@@ -306,13 +244,13 @@ PageScrubber::PageScrubber(QWidget *parent)
     stay->setAccessibleName(strings::get("reader.stay_here"));
     stay->setContentsMargins(0, int(scrubber::actionTop) + int(metrics::control::border), 0,
                              metrics::control::border);
-    readerStyle(stay, "QPushButton{border:none;padding:0;min-height:0;}");
+    setLook(stay, Look().unedged().padded(0).minimumHeight(0));
     stay->hide();
     dismissImage = new NavigationButton<DismissButton>(actions);
     dismissImage->setObjectName("scrubberImageDismiss");
     dismissImage->setAccessibleName(strings::get("image.dismiss_suggestion"));
     dismissImage->setContentsMargins(stay->contentsMargins());
-    readerStyle(dismissImage, "QPushButton{border:none;padding:0;min-height:0;}");
+    setLook(dismissImage, Look().unedged().padded(0).minimumHeight(0));
     dismissImage->hide();
     actions->hide();
     connect(linksAction, &QPushButton::clicked, this, [this] {
@@ -508,23 +446,12 @@ void PageScrubber::choose(int page)
     if (candidate == target) {
         return;
     }
-    QImage retained[3];
-    if (selecting() && qAbs(target - candidate) == 1) {
-        for (int index = 0; index < 3; ++index) {
-            const int oldIndex = target - candidate + index;
-            if (oldIndex >= 0 && oldIndex < 3) {
-                retained[index] = prepared[oldIndex];
-            }
-        }
-    }
+    auto retained = thumbnails.overlap(candidate, target);
     if (!selecting() || displayedPage < 0 || qAbs(target - displayedPage) > 1) {
         clearPreview();
     }
     pendingPreview = -1;
-    for (int index = 0; index < 3; ++index) {
-        prepared[index] = std::move(retained[index]);
-        requested[index] = !prepared[index].isNull();
-    }
+    thumbnails.prepare(std::move(retained));
     candidate = target;
     ready = false;
     setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -564,10 +491,10 @@ void PageScrubber::setBookmarkedPages(const QVector<int> &pages)
         update(previewBounds());
     }
     const bool previousMarked = chapterBar
-            ? preparedBookmarks[0]
+            ? thumbnails.bookmarked(0)
             : displayedPage > 0 && bookmarkedPages.contains(displayedPage - 1);
     const bool nextMarked = chapterBar
-            ? preparedBookmarks[2]
+            ? thumbnails.bookmarked(2)
             : displayedPage >= 0 && bookmarkedPages.contains(displayedPage + 1);
     if (preceding->bookmarked != previousMarked) {
         preceding->bookmarked = previousMarked;
@@ -697,18 +624,14 @@ void PageScrubber::requestPreview()
     if (!selecting() || !previewRequested || pendingPreview >= 0) {
         return;
     }
-    // The session accepts one outstanding preview. Keep that contract, but
-    // publish the completed strip in one frame instead of each reply separately.
-    for (int index : { 1, 0, 2 }) {
-        const int page = candidate + index - 1;
-        if (page < 0 || page >= totalPages || requested[index]) {
-            continue;
-        }
+    // The session accepts one outstanding preview. Publish the entire
+    // strip in one frame after the last reply.
+    const int page = thumbnails.nextPage(candidate, totalPages);
+    if (page >= 0) {
         auto bounds = imageBounds().size();
         if (bounds.width() > 1024 || bounds.height() > 1024) {
             bounds.scale(1024, 1024, Qt::KeepAspectRatio);
         }
-        requested[index] = true;
         pendingPreview = page;
         previewRequested(page, bounds);
         return;
@@ -722,27 +645,23 @@ void PageScrubber::setPreview(int page, QImage image, bool bookmarked)
         return;
     }
     pendingPreview = -1;
-    const int index = page - candidate + 1;
-    if (index >= 0 && index < 3) {
-        prepared[index] = std::move(image);
-        preparedBookmarks[index] = bookmarked;
-    }
+    thumbnails.store(candidate, page, std::move(image), bookmarked);
     requestPreview();
 }
 
 void PageScrubber::publishPreviews()
 {
-    if (prepared[1].isNull() || ready) {
+    if (thumbnails.image(1).isNull() || ready) {
         return;
     }
-    preview = prepared[1];
-    preceding->setImage(prepared[0]);
-    following->setImage(prepared[2]);
+    preview = thumbnails.image(1);
+    preceding->setImage(thumbnails.image(0));
+    following->setImage(thumbnails.image(2));
     displayedPage = candidate;
     preceding->bookmarked =
-            chapterBar ? preparedBookmarks[0] : bookmarkedPages.contains(candidate - 1);
+            chapterBar ? thumbnails.bookmarked(0) : bookmarkedPages.contains(candidate - 1);
     following->bookmarked =
-            chapterBar ? preparedBookmarks[2] : bookmarkedPages.contains(candidate + 1);
+            chapterBar ? thumbnails.bookmarked(2) : bookmarkedPages.contains(candidate + 1);
     ready = true;
     syncActions();
     setProperty("preview_ready", true);
@@ -752,13 +671,9 @@ void PageScrubber::publishPreviews()
 void PageScrubber::clearPreview()
 {
     preview = {};
-    preceding->image = {};
-    following->image = {};
-    for (int index = 0; index < 3; ++index) {
-        prepared[index] = {};
-        requested[index] = false;
-        preparedBookmarks[index] = false;
-    }
+    preceding->setImage({});
+    following->setImage({});
+    thumbnails.clear();
     displayedPage = -1;
     ready = false;
     pendingPreview = -1;
@@ -778,11 +693,7 @@ void PageScrubber::beginNavigation()
     pendingPreview = -1;
     ready = false;
     setProperty("preview_ready", false);
-    for (int index = 0; index < 3; ++index) {
-        prepared[index] = {};
-        requested[index] = false;
-        preparedBookmarks[index] = false;
-    }
+    thumbnails.clear();
 }
 
 void PageScrubber::showCurrentPage()
@@ -1181,14 +1092,10 @@ void PageScrubber::paintEvent(QPaintEvent *)
     if (!selecting()) {
         return;
     }
-    const QRect card = previewBounds();
-    painter.fillRect(card, paper);
-    paintEdges(painter, card, Edges(Qt::TopEdge) | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge,
-               ink);
-    paintThumbnail(painter, previewBounds(), preview,
-                   chapterBar ? currentPageBookmarked
-                              : displayedPage >= 0 && bookmarkedPages.contains(displayedPage),
-                   ink);
+    paintPageThumbnail(painter, previewBounds(), preview,
+                       chapterBar ? currentPageBookmarked
+                                  : displayedPage >= 0 && bookmarkedPages.contains(displayedPage),
+                       paper, ink);
 }
 
 void PageScrubber::updateCaption()

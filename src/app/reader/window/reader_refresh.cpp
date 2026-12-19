@@ -1,4 +1,5 @@
 #include "reading/header_footer.h"
+#include "ui/style/widget_theme.h"
 #include "render/page_content.h"
 #include "platform/api/reader_refresh.h"
 #include "ui/controls/rows.h"
@@ -7,8 +8,11 @@
 #include "reader_p.h"
 #include "app/reader/settings/settings_panel.h"
 #include "reading/appearance_settings.h"
-#include "reading/page_navigation.h"
+#include "settings/page_navigation.h"
+#include "settings/preferences.h"
+#include "reading/rendering_mode.h"
 #include "support/percentage_text.h"
+#include "support/qt_compat.h"
 #include "support/diagnostics.h"
 #include <QElapsedTimer>
 #include <QtMath>
@@ -24,8 +28,7 @@ void Reader::refreshRenderNotice()
         return;
     renderNoticeTimer.stop();
     const auto progress = session->renderProgress();
-    // Rotation and resizing show placeholder text while the page lays out
-    // again. The placeholders already say that layout is happening.
+    // Slow rotations use the page placeholder instead of a progress dialog.
     const bool active = progress.active && progress.reason != RenderReason::PageLayout
             && !resizePending && !closing && !lifecycleHidden;
     const bool showNotice = active && progress.elapsedMilliseconds >= 1000;
@@ -44,7 +47,7 @@ void Reader::refreshRenderNotice()
     const auto text = strings::get(message);
     const int percent = progress.overallPercent();
     const QRect progressRect =
-            showNotice && !property("reader_dark").toBool() && pageTextOnly(page->image)
+            showNotice && !ui::WidgetTheme::locallyDark(this) && pageTextOnly(page->image)
             ? busyNotice->progressUpdateRect(percent, text)
             : QRect();
     platform::setProgressRefresh(this, progressRect);
@@ -54,14 +57,44 @@ void Reader::refreshRenderNotice()
     }
 }
 
+void Reader::queueTextSizeRebuild()
+{
+    // Let the current refresh or dialog teardown finish before replacing widgets.
+    if (textSizeRebuildPending && !std::exchange(textSizeRebuildQueued, true)) {
+        qt::later(0, this, [this] {
+            textSizeRebuildQueued = false;
+            // Settings hides in the same call as the rebuild, with no turn of
+            // the event loop between them; see dismissAppearance().
+            finishDeferredSettingsHide();
+            rebuildForTextSize(false);
+        });
+    }
+}
+
 void Reader::refresh()
 {
-    if (lifecycleHidden)
+    if (lifecycleHidden || rebuildingOverlay)
         return;
+    // Keep the entire old frame until the host delivers the new geometry.
+    // resizeEvent publishes the prepared page, or the placeholder on timeout.
+    if (!rotationTarget.isEmpty()) {
+        if (!session->busy() && (!appearanceEdit.preview() || !appearanceEdit.preview()->busy()))
+            presentRotation();
+        return;
+    }
+    queueTextSizeRebuild();
     recoverSleepSave();
+    // Each count starts its own clock; see cachedCountHoldMilliseconds().
+    if (const bool pending = session->paginationPending();
+        std::exchange(paginationSeen, pending) != pending) {
+        if (pending)
+            paginationClock.start();
+        else if (auto *panel = searchPanel.built())
+            navigationController.refreshSearchPagination(*panel);
+    }
     // Apply a waiting KOSync result once the visible reader has settled.
-    if (syncCoordinator && isVisible() && !services.suspended())
-        syncCoordinator->resume();
+    if (isVisible() && !services.lifecycle.suspended())
+        progressSync.resume();
     const bool darkReady = publishPendingDarkMode();
     // An exact page count can arrive without a turn; draw its ticks then.
     if (auto ticks = session->chapterTicks(); ticks != page->progressTicks) {
@@ -70,9 +103,9 @@ void Reader::refresh()
         if (chromeView())
             slotMap->setProgress(page->progressFraction, page->progressTicks);
     }
-    auto *settings = static_cast<SettingsPanel *>(general);
-    if (settingsVisible() && settings->buttonControlsButton)
-        settings->updateButtonControls(buttonControls(), preferences);
+    auto *settings = general;
+    if (settingsVisible() && settings->pageIsBuilt(SettingsPage::Controls))
+        settings->controlsPage.updateButtonControls(buttonControls(), preferences);
     const bool dark = pendingDarkMode >= 0 ? bool(pendingDarkMode)
                                            : session->state().value("dark_mode").toBool(false);
     // The rows stay enabled while a dark mode change renders: a disabled row
@@ -81,16 +114,14 @@ void Reader::refresh()
     const bool darkEnabled = !session->temporaryTypography();
     if (!restoringDefaults)
         darkOption.set(dark);
-    if (darkOption.widget)
-        darkOption.widget->setEnabled(darkEnabled);
-    if (settings && settings->zenDarkOption) {
-        settings->zenDarkOption->setChecked(darkOption.checked());
-        settings->zenDarkOption->setEnabled(darkEnabled);
+    if (settings) {
+        settings->displayPage.setDarkEnabled(darkEnabled);
+        settings->zenPage.setDarkMode(darkOption.checked(), darkEnabled);
     }
-    lightPopup->setDarkModeShortcut(services.lightAvailable(), dark, darkEnabled);
-    if (recordedOpening && !kosyncStarted)
-        synchronizeKosync();
-    showKosyncChoice();
+    lightPopup->setDarkModeShortcut(services.hardware.lightAvailable(), dark, darkEnabled);
+    if (recordedOpening && !progressSync.started())
+        progressSync.synchronize();
+    progressSync.showChoice();
     // Reporting a page to Nickel's reading session asks Nickel for its
     // database, the account and the book. On a page turn that waits until
     // the new page is painted.
@@ -101,7 +132,7 @@ void Reader::refresh()
     // A sync can call into the host's network; on a turn it starts after the
     // new page is painted, in the refresh that paintTurn() requests.
     if (!turnFrame)
-        syncKosyncWhileReading();
+        progressSync.syncWhileReading();
     // The new page's header shows the time of the turn that produced it.
     if (turnFrame && turnStarted.isValid())
         pageTurnMilliseconds = turnStarted.elapsed();
@@ -113,17 +144,16 @@ void Reader::refresh()
         return;
     // syncFrameState consumes the completed jump and its return history.
     // Refresh the destination's text, strips and bookmark ribbon together.
-    const bool passageFrame =
-            !session->busy() && (!pendingPassage.position.isEmpty() || returningFromLink);
+    const bool passageFrame = navigationController.passageFrame();
     syncFrameState();
-    finishAppearanceApply();
+    appearanceEdit.finishApply();
     // A synced position waits while a panel or dialog is open. Check again
     // once the reader is free, including after an apply above closes Settings.
     if (progressCheckDeferred && !progressBlocked())
         progressTick();
     // The KOsync choice was checked above, before an apply could close
     // Settings. Without this second check it waits for the next refresh.
-    showKosyncChoice();
+    progressSync.showChoice();
     const bool pickingFont = syncFontPicker();
     showChapterText();
     // Publish only the final viewport. A cancelled intermediate layout must
@@ -143,6 +173,7 @@ void Reader::refresh()
     syncAppearancePreview();
     syncLinkDiscovery();
     syncAnnotations();
+    restoreBrowserLookup();
     // The panel needs far longer to draw a page than this function needs
     // for the rest of its work. On a plain page turn, paint now and let the
     // controls, the chapter graph and the saved position follow.
@@ -150,7 +181,7 @@ void Reader::refresh()
     // down, after the control syncs have run.
     const auto pageExposed = [&] {
         return isVisible() && !sheetOpen() && !topControls->isVisible() && !positionPromptOpen()
-                && !services.suspended() && !applyingText
+                && !services.lifecycle.suspended() && !appearanceEdit.applyingText()
                 && nextImage.cacheKey() != previousPageImage;
     };
     const bool readingTurn =
@@ -159,9 +190,13 @@ void Reader::refresh()
         paintTurn();
         return;
     }
-    // A turn that a panel covers is not painted as a turn.
-    if (turnFrame)
+    if (turnFrame) {
         turnStarted.invalidate();
+        // A covered turn or one completed on wake skips paintTurn() and
+        // its follow-up refresh. Resume the deferred native clock here.
+        if (!book->usesLocalPace())
+            observeReading();
+    }
     if ((afterTurn || controlsStale) && controlsHidden()) {
         // A page turn changes only what the hidden menu and panels show.
         // Later frame updates keep them stale until they open.
@@ -187,8 +222,7 @@ void Reader::refresh()
     // rendering when the menu closes: flash the new page, not the old one,
     // so the jump is one flash and not a flash and then the page.
     if ((flashAfterMenu || flashAfterPagePreview) && !session->busy() && isVisible() && !sheetOpen()
-        && (flashAfterPagePreview || !topControls->isVisible())
-        && !(searchPanel && searchPanel->isVisible())) {
+        && (flashAfterPagePreview || !topControls->isVisible()) && !(searchPanel.shown())) {
         const bool preview = std::exchange(flashAfterPagePreview, false);
         flashAfterMenu = false;
         requestFlash(preview ? "page-preview" : "menu");
@@ -241,11 +275,12 @@ bool Reader::publishPendingDarkMode()
 void Reader::syncFrameState()
 {
     // Applying Text or Layout can start a new count while the menu stays open.
-    if (topControls->isVisible() && !session->busy() && !closing && !services.suspended()) {
-        session->requestMenuPagination();
+    if (topControls->isVisible() && !session->busy() && !closing
+        && !services.lifecycle.suspended()) {
+        session->requestPagination();
         updateMenuSession();
     }
-    if (choices->isVisible() && !choosingTypography) {
+    if (choices.shown() && !choosingTypography) {
         QVector<int> pages;
         for (const auto &chapter : session->chapters())
             pages.append(chapter.page);
@@ -254,76 +289,54 @@ void Reader::syncFrameState()
         choices->setChapterPosition(displayedBookPosition());
     }
     syncBookmarks();
-    if (!session->busy() && !pendingSearchHit.start.isEmpty()) {
-        const auto hit = std::exchange(pendingSearchHit, {});
-        const auto epoch = searchEpoch;
-        const auto imageKey = session->image().cacheKey();
-        QPointer<Reader> guard(this);
-        session->rangeRects(hit.start, hit.end, [guard, epoch, imageKey](QVector<QRect> rects) {
-            if (guard && guard->searchEpoch == epoch && !guard->lifecycleHidden
-                && guard->page->image.cacheKey() == imageKey)
-                guard->page->mark(rects);
-        });
-    }
+    navigationController.finishSearchHit(*page);
     // A preview has a different frame from the book and cannot start a
     // lookup. Do not cancel its panel-dismiss gesture when that frame updates.
     // A new page or layout invalidates the held text, but not the gesture.
     // A decoded image keeps the text geometry and its pending lookup.
-    if (!appearanceEdit.panelOpen()
-        && (session->busy() || annotationDraft->viewport() != annotationViewportKey()))
+    if (!restoringBrowserLookup && !appearanceEdit.panelOpen()
+        && (session->busy() || annotation->draft.viewport() != annotationViewportKey()))
         dismissLookup(true);
-    if (!session->busy() && !pendingPassage.position.isEmpty()) {
-        // Accept the visit only after the engine confirms a different passage.
-        const auto origin = std::exchange(pendingPassage, {});
-        if (session->error().isEmpty()
-            && session->state().value("position").toString() != origin.position) {
-            // One return point covers a chain of pinned reference shortcuts.
-            // Ordinary links can still nest above it and return normally.
-            if (!origin.pinnedShortcut || linkHistory.isEmpty()
-                || !linkHistory.last().pinnedShortcut)
-                linkHistory.append(origin);
-        }
-    }
-    if (returningFromLink && !session->busy()) {
-        returningFromLink = false;
-        if (!linkHistory.isEmpty()
-            && session->state().value("position").toString() == linkHistory.last().position)
-            linkHistory.removeLast();
-    }
+    navigationController.finishPassage();
     applyTheme(session->state().value("dark_mode").toBool(false));
 }
 
-void Reader::finishAppearanceApply()
+void Reader::finishDeferredSettingsHide()
 {
-    if (appearanceEdit.applying() && !session->busy()) {
-        const bool switchingAppearance = appearanceEdit.appearanceDestination();
-        const bool returnToReading = appearanceEdit.destination() == AppearanceDestination::Reading;
-        const bool successful = session->error().isEmpty();
-        appearanceEdit.completeApply(successful, exitPending);
-        if (successful) {
-            book->rememberAppearance();
-            // Keep Settings covering the page until the destination preview
-            // is ready. Showing the reading bars here adds a full refresh.
-            if (!switchingAppearance) {
-                choices->hide();
-                menu->hide();
-                if (general)
-                    general->hide();
-                if (returnToReading) {
-                    topControls->hide();
-                    bottomControls->hide();
-                } else
-                    showControls();
-            }
-            if (!appearanceEdit.panelDestination())
-                appearanceEdit.clearDestination();
+    if (!std::exchange(settingsHideForTextSize, false))
+        return;
+    if (general)
+        general->hide();
+    topControls->hide();
+    bottomControls->hide();
+}
+
+void Reader::dismissAppearance(AppearanceController::Dismissal reason, bool returnToReading)
+{
+    choices.hideIfBuilt();
+    menu->hide();
+    if (reason == AppearanceController::Dismissal::Applied) {
+        if (returnToReading && general && textSizeRebuildPending && textSizeChanged()) {
+            // A new text size builds the controls again next. Settings
+            // keeps covering the page until then, or the page and the
+            // old bars paint once just before the rebuild. The queued
+            // rebuild hides it; see refresh().
+            settingsHideForTextSize = true;
+            return;
         }
+        if (general)
+            general->hide();
     }
+    if (returnToReading) {
+        topControls->hide();
+        bottomControls->hide();
+    } else
+        showControls();
 }
 
 bool Reader::syncFontPicker()
 {
-    const bool pickingFont = choosingTypography && choices->isVisible() && choices->isFontPicker();
+    const bool pickingFont = choosingTypography && choices.shown() && choices->isFontPicker();
     if (choosingTypography && appearanceEdit.panelOpen() && panels->currentIndex() == 0)
         menu->setVisible(!pickingFont && !settingsVisible());
     return pickingFont;
@@ -337,9 +350,21 @@ void Reader::showChapterText()
     page->notice = !session->error().isEmpty() ? session->error() : session->imageWarning();
     page->stripPageMargin = session->margin();
     const auto values = chromeValues(ChromeFields::Reading);
-    for (int slot = 0; slot < kobalt::headerfooter::slotCount; ++slot)
-        page->slotContents[slot] = kobalt::headerfooter::content(
-                page->chrome.slotFields[slot], values, page->chrome.uppercase[slot]);
+    using namespace headerfooter;
+    const bool needsChapterCount = values.chapterPagesPending && values.percentTenths < 0
+            && !session->busy() && !closing && !services.lifecycle.suspended();
+    const bool headerShown = page->showHeader();
+    const bool footerShown = page->notice.isEmpty() && page->showFooter();
+    for (int slot = 0; slot < slotCount; ++slot) {
+        const auto field = page->chrome.slotFields[slot];
+        page->slotContents[slot] = content(field, values, page->chrome.uppercase[slot]);
+        // The estimate cannot resolve this chapter. A visible count can
+        // request the whole layout without waiting for a turn or the menu.
+        if (needsChapterCount && (footerSlot(slot) ? footerShown : headerShown)
+            && (field == Field::ChapterPage || field == Field::ChapterPagesLeft
+                || field == Field::ChapterAndPage))
+            session->requestPagination();
+    }
     updateHeaderText(values.chapter);
 }
 
@@ -365,11 +390,6 @@ bool Reader::appearancePreviewFits() const
     return appearancePreviewSpace().height() >= ui::px(minimumHeight);
 }
 
-ReaderSession *Reader::appearanceSession() const
-{
-    return appearanceEdit.edited() && appearanceEdit.ready() ? appearanceEdit.preview() : session;
-}
-
 void Reader::syncAppearancePreview()
 {
     if (slotMap && slotMap->isVisible())
@@ -384,23 +404,10 @@ void Reader::syncAppearancePreview()
     if (!appearancePreview)
         return;
     if ((!layoutOpen && !textOpen) || !appearancePreviewFits()) {
-        // Navigation can cancel this request without changing the reading image.
-        previewPageKey = previewPageRequested = 0;
-        previewPage = {};
+        appearanceEdit.clearPage();
         appearancePreview->hide();
         appearancePreview->clear();
         return;
-    }
-    auto *settings = appearanceSession();
-    using Kind = ReaderSession::PreviewPage;
-    const bool sample = textOpen && pageNeedsTextSample(settings->image());
-    const bool illustrated = textOpen && !sample && !pageTextOnly(settings->image())
-            && !pageContent(settings->image()).images.rectangles.isEmpty();
-    const auto kind = textOpen ? Kind::Text : Kind::Layout;
-    if (previewPageKind != kind) {
-        previewPageKind = kind;
-        previewPageKey = previewPageRequested = 0;
-        previewPage = {};
     }
     const int side = kobalt::readingPixels(marginSlider->value());
     const int vertical = kobalt::readingPixels(verticalMarginSlider->value());
@@ -418,64 +425,16 @@ void Reader::syncAppearancePreview()
     content.verticalMargin = vertical;
     content.axis = appearancePreviewAxis;
     content.text = textOpen;
-    content.sample = sample;
-    const int inset = ui::px(16);
-    content.cropTop = qMax(0, settings->topMargin() - inset);
-    appearancePreview->setGeometry(appearancePreviewSpace());
-    if (!appearancePreview->isVisible())
-        appearancePreview->stackUnder(menu);
     const bool dragging = marginSlider->interacting() || verticalMarginSlider->interacting();
-    // An edit that waits for its preview session has not reached these settings yet.
-    const bool settled = !dragging && !settings->busy() && settings->margin() == side
-            && settings->topMargin() == vertical && settings->bottomMargin() == vertical
-            && settings->image().size() == bodySize()
-            && (!appearanceEdit.edited() || appearanceEdit.ready());
-    if (!settled)
-        previewPageRequested = 0;
-    // An unedited page already starts at the reading position. A short page has too little
-    // text to judge, so the Text preview continues with the text that follows it.
-    const bool usePage = !sample && !illustrated && settled && !appearanceEdit.edited()
-            && (!textOpen || appearancePreview->fillsTextCrop(settings->image(), content.cropTop));
-    // One change is one screen update. The picture stays during a drag and while
-    // a layout runs, so that nothing draws an in-between state.
-    if (usePage) {
-        content.body = settings->image();
-    } else if (settled && previewPageKey == settings->image().cacheKey()) {
-        content.body = previewPage.image;
-        const int textHeight = appearancePreview->height() - int(ui::metrics::list::headerHeight);
-        // The crop also needs the blank row under the line.
-        content.lifted =
-                previewPage.uncroppedHeight > 0 && previewPage.uncroppedHeight >= textHeight;
-        if (content.lifted || previewPage.uncroppedHeight == 0)
-            content.cropTop = previewPage.cropTop;
-        content.sample = previewPage.sample;
-    } else {
-        if (settled && previewPageRequested != settings->image().cacheKey()) {
-            const qint64 key = settings->image().cacheKey();
-            previewPageRequested = key;
-            const QPointer<Reader> guard(this);
-            settings->appearancePage(kind, content.cropTop, inset,
-                                     [guard, key](ReaderSession::AppearanceImage image) {
-                                         if (!guard || guard->previewPageRequested != key)
-                                             return;
-                                         guard->previewPageKey = key;
-                                         guard->previewPage = std::move(image);
-                                         guard->syncAppearancePreview();
-                                     });
-        }
-        if (appearancePreview->isVisible() && appearancePreview->showsText() == textOpen)
-            return;
-        if (!sample && !illustrated)
-            content.body = settings->image();
-    }
-    appearancePreview->setContent(std::move(content));
-    appearancePreview->show();
+    appearanceEdit.showPage(*appearancePreview, *menu, appearancePreviewSpace(), std::move(content),
+                            dragging);
 }
 
 void Reader::showPageImage(const QImage &nextImage)
 {
-    page->setPageAnimationStyle(services.softwarePageAnimations ? pageTurn::selected(preferences)
-                                                                : pageTurn::Style::Off);
+    page->setPageAnimationStyle(services.display.softwarePageAnimations
+                                        ? pageTurn::selected(preferences)
+                                        : pageTurn::Style::Off);
     auto displayedImage = nextImage;
     if (appearanceEdit.edited() && appearanceEdit.ready() && appearanceEdit.preview()) {
         const auto *preview = appearanceEdit.preview();
@@ -493,12 +452,12 @@ void Reader::showPageImage(const QImage &nextImage)
         page->mark({});
         page->animationDirection = isVisible() && !appearanceEdit.panelOpen()
                         && !topControls->isVisible() && !settingsVisible()
-                        && !linkReturn->isVisible() && !syncDialog && !kosyncDialog && !finishDialog
-                        && !services.suspended()
-                        && (services.softwarePageAnimations
+                        && !linkReturn->isVisible() && !syncDialog && !progressSync.dialog()
+                        && !finishDialog && !services.lifecycle.suspended()
+                        && (services.display.softwarePageAnimations
                                     ? pageTurn::selected(preferences) != pageTurn::Style::Off
                                     : preferences.value("page_animations").toBool(false))
-                        && pageAnimationsEnabled(services.animationSupport(),
+                        && pageAnimationsEnabled(services.display.animationSupport(),
                                                  session->state().value("dark_mode").toBool(false))
                 ? session->turnDirection()
                 : 0;
@@ -513,27 +472,6 @@ void Reader::showPageImage(const QImage &nextImage)
         else
             book->pace().observe(session->page(), session->turnDirection() > 0);
     }
-}
-
-// The reflow placeholder repeats the word lengths of the displayed page. Read
-// that text only now, when a viewport change is about to show the placeholder:
-// a page turn never asks for it. The engine thread reads it and this thread
-// does not wait; until the answer arrives the placeholder draws plain lines.
-void Reader::sampleReflowText()
-{
-    page->setReflowText({});
-    auto *preview = appearanceEdit.preview();
-    ReaderSession *source =
-            preview && preview->image().cacheKey() == page->image.cacheKey() ? preview : session;
-    if (source->busy() || source->image().cacheKey() != page->image.cacheKey() || lifecycleHidden
-        || closing)
-        return;
-    const auto key = page->image.cacheKey();
-    const QPointer<Reader> guard(this);
-    source->displayedText(source->page(), [guard, key](QString text) {
-        if (guard && guard->page->image.cacheKey() == key && guard->page->viewportTransition())
-            guard->page->setReflowText(text);
-    });
 }
 
 void Reader::paintTurn()
@@ -551,7 +489,7 @@ void Reader::paintTurn()
     // The Refresh the screen setting decides which turns flash.
     const bool chapterStart = session->turnDirection() > 0 && session->chapterPage() == 1;
     const auto mode = kobalt::screenRefresh(preferences.value("screen_refresh").toString());
-    if (services.canScheduleScreenRefresh() && refreshCadence.pageTurn(mode, chapterStart))
+    if (services.display.canScheduleScreenRefresh() && refreshCadence.pageTurn(mode, chapterStart))
         requestFlash(mode == kobalt::ScreenRefresh::Smart || mode == kobalt::ScreenRefresh::Chapter
                              ? "chapter"
                              : "pages");
@@ -560,7 +498,8 @@ void Reader::paintTurn()
                 "page-paint-start",
                 { { "render_id", double(session->renderId()) }, { "page", session->page() } },
                 false);
-    const bool einkPreview = services.einkRefreshPreview && services.einkRefreshPreview();
+    const bool einkPreview =
+            services.display.einkRefreshPreview && services.display.einkRefreshPreview();
     page->refreshContent(
             true, true,
             pageTurnRefreshStrength(preferences.value(pageTurnRefreshStrengthKey).toString()),
@@ -583,17 +522,16 @@ void Reader::paintTurn()
 
 void Reader::syncAppearanceControls(bool pickingFont)
 {
-    auto *settings =
-            appearanceEdit.edited() && appearanceEdit.ready() ? appearanceEdit.preview() : session;
+    auto *settings = appearanceEdit.current();
     previewLabel->setText(appearanceEdit.error());
     previewLabel->setVisible(!pickingFont && !appearanceEdit.error().isEmpty());
-    if (appearanceEdit.previewState() == AppearanceEditSession::PreviewState::Opening) {
+    if (appearanceEdit.previewState() == AppearanceController::PreviewState::Opening) {
         return;
     }
     // The controls are set when they are built; the book's preset follows
     // the text before that too.
     if (!appearanceBuilt) {
-        syncTextPresets();
+        textPresets.sync();
         return;
     }
     if (!sizeSlider->interacting()) {
@@ -628,12 +566,14 @@ void Reader::syncAppearanceControls(bool pickingFont)
         normalWeight ? settings->state().value("weight_steps").toInt(settings->thickness()) : 0,
         bionic
     };
-    choices->setFontAppearance(sampleAppearance);
+    choicesFontAppearance = sampleAppearance;
+    if (choices.built())
+        choices->setFontAppearance(sampleAppearance);
     fontButton->setAppearance(sampleAppearance);
     for (auto *control : weightControls)
         control->setEnabled(normalWeight);
     ui::controlRowOf(variableWeightSlider)->setVisible(weightAxis.available());
-    syncTextPresets();
+    textPresets.sync();
     // Navigation places this panel above the bottom bar. Moving it below
     // the toolbar here would invalidate it before navigation moves it back.
     fitAppearance();
@@ -683,14 +623,14 @@ void Reader::syncAppearanceControls(bool pickingFont)
 bool Reader::controlsHidden() const
 {
     return !topControls->isVisible() && !bottomControls->isVisible() && !menu->isVisible()
-            && !sheetOpen() && !chapterGraph->isVisible();
+            && !sheetOpen() && !chapterGraph.shown();
 }
 
 void Reader::syncStaleControls()
 {
     if (!std::exchange(controlsStale, false))
         return;
-    syncAppearanceControls(choosingTypography && choices->isVisible() && choices->isFontPicker());
+    syncAppearanceControls(choosingTypography && choices.shown() && choices->isFontPicker());
     syncReadingControls();
 }
 
@@ -705,8 +645,7 @@ void Reader::syncReadingState()
     }
     page->progressFraction = session->mainProgress();
     page->progressTicks = session->chapterTicks();
-    if (!session->busy())
-        applyingText = false;
+    appearanceEdit.syncLayout();
     refreshRenderNotice();
     updateOrientationBlock();
 }
@@ -757,10 +696,9 @@ void Reader::syncReadingControls()
     chapterButton->setAccessibleName(strings::get("reader.contents_detail").arg(chapter));
     page->progressFraction = session->mainProgress();
     page->progressTicks = session->chapterTicks();
-    if (!session->busy())
-        applyingText = false;
+    appearanceEdit.syncLayout();
     refreshRenderNotice();
-    toolbarButtons.light->setEnabled(services.lightAvailable() && !session->busy()
+    toolbarButtons.light->setEnabled(services.hardware.lightAvailable() && !session->busy()
                                      && !appearanceEdit.applying());
     toolbarButtons.light->setChecked(lightPopup->isVisible()
                                      || appearanceEdit.destination()
@@ -786,7 +724,7 @@ void Reader::syncReadingControls()
     toolbarComposition.search->setVisible(!settingsOpen && !zen);
     const bool bookmarksShown = features::enabled(preferences, features::Bookmarks);
     const bool annotationsShown = features::enabled(preferences, features::Annotations);
-    const bool wordsShown = savedWords && features::enabled(preferences, features::Words);
+    const bool wordsShown = dictionaryWords.wordsEnabled();
     const auto marksLabel = strings::get(bookmarksShown && annotationsShown ? "reader.bookmarks"
                                                  : bookmarksShown           ? "bookmarks.title"
                                                  : annotationsShown         ? "annotations.tab"
@@ -807,11 +745,15 @@ void Reader::syncReadingControls()
                                              && (bookmarksShown || annotationsShown || wordsShown));
     toolbarComposition.formattingWarning->setVisible(!settingsOpen && !zen
                                                      && session->formattingWarning());
+    toolbarComposition.memoryLimitWarning->setVisible(
+            !settingsOpen && !zen && session->wholeBookMemoryLimited()
+            && (!book || !book->memoryLimitWarningDismissed())
+            && renderingMode::effective(renderingMode::fromPreferences(preferences))
+                    != renderingMode::Mode::Fast);
     toolbarButtons.graph->setEnabled(!session->busy() && !appearanceEdit.applying());
-    toolbarButtons.graph->setChecked(chapterGraph->isVisible()
-                                     || appearanceEdit.destination()
-                                             == AppearanceDestination::Stats);
-    if (chapterGraph->isVisible())
+    toolbarButtons.graph->setChecked(
+            chapterGraph.shown() || appearanceEdit.destination() == AppearanceDestination::Stats);
+    if (chapterGraph.shown())
         updateGraph();
     updateOrientationBlock();
     const bool locked = orientation->locked();
@@ -868,7 +810,7 @@ void Reader::openPendingDestination()
         if (appearanceEdit.externalDestination()) {
             if (!appearanceEdit.panelOpen() && !settingsVisible()) {
                 const auto destination = appearanceEdit.takeDestination();
-                if (!lifecycleHidden && !services.suspended() && !exitPending) {
+                if (!lifecycleHidden && !services.lifecycle.suspended() && !exitPending) {
                     if (destination == AppearanceDestination::Stats)
                         openGraph();
                     else if (destination == AppearanceDestination::Chapters)
@@ -925,7 +867,8 @@ void Reader::updateGraph()
 
 void Reader::updateBatteryIndicators(const BatteryStatus &battery)
 {
-    if (!isVisible() || lifecycleHidden || closing || services.suspended() || hideNativeStatus())
+    if (!isVisible() || lifecycleHidden || closing || services.lifecycle.suspended()
+        || hideNativeStatus())
         return;
     if (topControls->isVisible()) {
         menuBattery->setStatus(battery.percent, battery.charging);
@@ -977,7 +920,7 @@ void Reader::updateMenuStatus(bool refreshDevice)
         if (clockChanged)
             menuClock->setText(time);
         // The Zen battery can become visible at 20 percent.
-        const auto battery = services.battery();
+        const auto battery = services.hardware.battery();
         menuBattery->setStatus(battery.percent, battery.charging);
     }
     updateMenuSession();
@@ -987,18 +930,29 @@ void Reader::updateMenuStatus(bool refreshDevice)
     // its reading stats follow the minutes read.
     if (refreshDevice && navigation && topControls->isVisible() && zenMode())
         syncNavigation();
-    if (chapterGraph && chapterGraph->isVisible())
+    if (chapterGraph.shown())
         updateReadingStats();
 }
 
 void Reader::updateMenuSession()
 {
-    const auto reading = book->sessionReadingMilliseconds();
     QString label;
     const bool counting = menuShowsPagination();
+    if (const auto hold = cachedCountHoldMilliseconds();
+        hold > 0 && session->paginationPending() && !cachedCountShown.isActive())
+        cachedCountShown.start(int(hold));
     menuSession->setCountingPages(counting, publisherPagesEnabled());
-    if (!counting && features::enabled(preferences, features::Stats) && reading > 300000)
-        label = strings::get("reader.session_minutes").arg(reading / 60000);
+    if (!counting && features::enabled(preferences, features::Stats)) {
+        const auto mode = preferences.value(appearance::menuReadingTimeKey).toString();
+        const bool today = mode == "today";
+        if (mode != "off") {
+            const auto reading =
+                    today ? book->readingDayMilliseconds() : book->sessionReadingMilliseconds();
+            if (reading > 300000)
+                label = strings::get(today ? "reader.today_minutes" : "reader.session_minutes")
+                                .arg(reading / 60000);
+        }
+    }
     if (menuSession->text() != label)
         menuSession->setText(label);
     menuSession->setVisible(!hideNativeStatus() && !zenMode() && (counting || !label.isEmpty()));

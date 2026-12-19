@@ -1,7 +1,7 @@
 #pragma once
 #include "ui/controls/paging.h"
 #include "ui/controls/panels.h"
-#include "reading/chapter.h"
+#include "model/chapter.h"
 #include <QVector>
 
 namespace kobalt {
@@ -36,7 +36,6 @@ public:
     // The row under the cells that opens Activity, with today's reading and
     // the streak. Hidden without a handler.
     void setActivity(const QString &summary);
-    QString activitySummary() const;
     std::function<void()> activityRequested, wordScopeRequested;
 
     void open();
@@ -51,6 +50,8 @@ public:
     // landscape, shortens the chart; the chapter row and the figures keep theirs.
     void setAvailableHeight(int height)
     {
+        if (availableHeight == height)
+            return;
         availableHeight = height;
         arrange();
     }

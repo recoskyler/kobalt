@@ -9,8 +9,8 @@
 #include "publication/location.h"
 #include "publication/opening_result.h"
 #include "publication/resource_cache.h"
-#include "reading/appearance_settings.h"
-#include "reading/chapter.h"
+#include "model/appearance.h"
+#include "model/chapter.h"
 #include <QByteArray>
 #include <QImage>
 #include <QJsonObject>
@@ -117,13 +117,17 @@ public:
     virtual DocumentWordCounts wordCounts(std::function<bool()> current = {}) = 0;
     virtual qint64 totalWords() const = 0;
 
-    virtual qint64 wordsInMainText(const QString &first, const QString &after,
-                                   const std::function<bool()> &)
+    virtual WordRange mainWordRange(const QString &first, const QString &after,
+                                    const std::function<bool()> &)
     {
-        return first.isEmpty() && after.isEmpty() ? totalWords() : -1;
+        return first.isEmpty() && after.isEmpty() ? WordRange{ 0, totalWords() } : WordRange{};
     }
 
     virtual QString resourceError() const = 0;
+    // Whether resourceError() only says that a read stopped because its
+    // reading session closed, after the document itself finished opening.
+    // New access for the same book clears it.
+    virtual bool resourcesCancelled() const = 0;
     virtual QJsonObject resourceStats() const = 0;
     virtual bool openPreview(Engine &source, QSize size, QString *error,
                              const appearance::Patch &fontEdit = {}) = 0;
@@ -201,8 +205,13 @@ public:
                                       bool endTokenPolicy = false, bool startTokenPolicy = false,
                                       std::function<bool()> current = {}) = 0;
     virtual QVector<PageLink> pageLinks() = 0;
+    // With `noteOnly`, the caller only asks whether the link opens a note.
+    // A link that is not a note then comes back as a passage without a
+    // target, and a chapter that is not loaded stays that way when the link
+    // and the markup of its target already give the answer.
     virtual LinkDetails linkDetails(const QString &source, bool preview = true,
-                                    const std::function<bool()> &current = {}) = 0;
+                                    const std::function<bool()> &current = {},
+                                    bool noteOnly = false) = 0;
     virtual SearchBatch searchPage(const QString &query, int page) = 0;
     // Worker-only, incremental preparation. The cache belongs to this layout.
     virtual bool prepareSearch() = 0;
@@ -253,6 +262,10 @@ public:
     virtual bool loadNextImage() = 0;
     // The idle book keeps its active layout, not images or an alternate layout.
     virtual void releaseImages() = 0;
+
+    // The images on the pages of these positions, such as bookmarks, are the
+    // last decoded images to be dropped when memory is short.
+    virtual void keepImagesAt(const QStringList &positions) { Q_UNUSED(positions); }
 
     // Destroys the documents that a page turn or a change of appearance
     // replaced. Their teardown can write the parsed-book cache, so it waits
@@ -461,6 +474,16 @@ public:
     // True when the last build for the appearance in force gave no usable
     // book. It is not tried again until the appearance changes.
     virtual bool fullDocumentFailed() const { return false; }
+
+    // True when the whole-book layout was declined or aborted because the
+    // book exceeds the device's available memory budget and Fast mode
+    // fallback is in use.
+    virtual bool fullDocumentMemoryLimited() const { return false; }
+
+    // True when the parsed-book cache holds the whole book for the
+    // appearance in force, so prepareFullDocument() loads it instead of
+    // laying the book out.
+    virtual bool wholeBookCached() { return false; }
 
     // Turns `delta` pages. Past the first or the last page that the engine
     // has, it loads the spine item there and continues. False at an end of

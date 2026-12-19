@@ -31,37 +31,16 @@ QByteArray readUserStyleSheet(const QString &path)
     return bytes;
 }
 
-// Nickel's reader opens every saved position, falling back to the chapter or
-// the book start without a message. Log the fallback, with the chapter file
-// inside the book, so a device report can tell which position failed.
-bool openAtPlatform(Engine &engine, const PositionCodec &codec, const QString &location,
-                    QString *failure)
-{
-    QString error;
-    const auto target = engine.goToPlatformNearest(codec, location, &error);
-    if (target == Engine::PositionTarget::Unavailable) {
-        if (failure)
-            *failure = error;
-        return false;
-    }
-    if (target != Engine::PositionTarget::Exact) {
-        diagnostic("native-position-fallback",
-                   { { "target", target == Engine::PositionTarget::Chapter ? "chapter" : "book" },
-                     { "error_code", diagnosticErrorCode(error) },
-                     { "chapter",
-                       location.left(location.indexOf('#') < 0 ? location.size()
-                                                               : location.indexOf('#')) } });
-    }
-    return true;
-}
-
 void publishCover(const OpeningJob &job, OpeningState &state)
 {
-    if (state.coverPublished || !job.coverReady || job.cancelled())
+    if (!job.coverReady || !state.thumbnail.isNull() || job.cancelled())
         return;
-    auto image = job.engine->coverImage({ 2048, 2048 }, job.coverPath);
-    state.coverPublished = !image.isNull();
-    job.coverReady(std::move(image));
+    auto image = job.engine->coverImage({ 2048, 2048 });
+    if (image.isNull())
+        return;
+    job.coverReady(image);
+    // Keep the small copy for the last-book record without decoding twice.
+    state.thumbnail = image.scaled(120, 180, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
 void restartBook(const OpeningJob &job, OpeningState &state)
@@ -73,11 +52,21 @@ void restartBook(const OpeningJob &job, OpeningState &state)
 
 void locate(const OpeningJob &job, OpeningState &state, const QString &location)
 {
-    QString detail;
-    if (!openAtPlatform(*job.engine, job.positions, location, &detail))
+    QString error;
+    const auto target = job.engine->goToPlatformNearest(job.positions, location, &error);
+    if (target == Engine::PositionTarget::Unavailable) {
         state.outcome = OpeningResult::failed(job.positions ? OpeningFailureKind::InvalidContent
                                                             : OpeningFailureKind::HostUnavailable,
-                                              "opening.platform-position", detail);
+                                              "opening.platform-position", error);
+    } else if (target != Engine::PositionTarget::Exact) {
+        state.outcome.nativePositionFallback = true;
+        diagnostic("native-position-fallback",
+                   { { "target", target == Engine::PositionTarget::Chapter ? "chapter" : "book" },
+                     { "error_code", diagnosticErrorCode(error) },
+                     { "chapter", job.positions.chapterStart(location) } });
+        if (state.savedMatches && !job.localFallbackPosition.isEmpty())
+            job.engine->goTo(job.localFallbackPosition);
+    }
 }
 
 // Recheck readable content through the fresh authorized server
@@ -106,9 +95,13 @@ void bindResources(OpeningJob &job, OpeningState &state)
                                               strings::key("error.cannot_read_the_publication"));
     const auto userStyleSheet = readUserStyleSheet(job.userStyleSheetPath);
     // A deferred image failure or changed user CSS requires a fresh
-    // layout, even when the publication and appearance are unchanged.
+    // layout, even when the publication and appearance are unchanged. A
+    // read that stopped because the last session closed, such as a chapter
+    // that background work opened ahead, does not: rebinding drops the
+    // documents that read through the closed access and clears the error.
     state.retainedHit = state.resources && !job.retainedHash.isEmpty()
-            && job.retainedHash == state.digest && engine->resourceError().isEmpty()
+            && job.retainedHash == state.digest
+            && (engine->resourceError().isEmpty() || engine->resourcesCancelled())
             && engine->userStyleSheet() == userStyleSheet;
     engine->setUserStyleSheet(userStyleSheet);
     // Cold opening normalizes missing, old or invalid appearance fields.
@@ -213,6 +206,7 @@ void mergeSavedState(OpeningJob &job, OpeningState &state)
     const auto wordSpacing = saved.value("word_spacing");
     const auto paragraphSpacing = saved.value("paragraph_spacing");
     const auto paragraphIndent = saved.value("paragraph_indent");
+    const auto skipOpeningIndent = saved.value("paragraph_indent_skip_opening");
     const auto tracking = saved.value("justification_tracking");
     const auto hanging = saved.value("hanging_punctuation");
     const auto widowsOrphans = saved.value("widows_orphans");
@@ -230,6 +224,7 @@ void mergeSavedState(OpeningJob &job, OpeningState &state)
     saved["word_spacing"] = wordSpacing;
     saved["paragraph_spacing"] = paragraphSpacing;
     saved["paragraph_indent"] = paragraphIndent;
+    saved["paragraph_indent_skip_opening"] = skipOpeningIndent;
     saved["justification_tracking"] = tracking;
     saved["hanging_punctuation"] = hanging;
     saved["widows_orphans"] = widowsOrphans;
@@ -239,7 +234,8 @@ void mergeSavedState(OpeningJob &job, OpeningState &state)
     }
     if (!job.pinnedAppearance.isEmpty())
         appearance::copy(saved, job.pinnedAppearance);
-    state.restart = job.restartAtStart || !saved.value("finished_position").toString().isEmpty();
+    state.restart = !job.keepPosition
+            && (job.restartAtStart || !saved.value("finished_position").toString().isEmpty());
     // Keep the saved position until the document loads: it selects
     // the DOM version used by existing bookmarks and annotations.
     if (state.restart)
@@ -247,6 +243,12 @@ void mergeSavedState(OpeningJob &job, OpeningState &state)
     state.initial = !state.restart && saved.value("position").toString().isEmpty()
             ? job.nativeLocation
             : QString();
+}
+
+static void restoreHostPassage(const OpeningJob &job)
+{
+    if (!job.restartAtStart && !job.exactHostPassage.isEmpty())
+        job.engine->goToPlatform(job.positions, job.exactHostPassage, nullptr);
 }
 
 void openRetained(OpeningJob &job, OpeningState &state)
@@ -266,10 +268,13 @@ void openRetained(OpeningJob &job, OpeningState &state)
     else if (!job.saved.value("position").toString().isEmpty())
         state.outcome = engine->restoreSavedPosition(job.saved.value("position").toString());
     if (state.outcome.ready() && !job.cancelled()) {
+        restoreHostPassage(job);
         state.frame = capture(*engine, job.positions, false, job.markup, job.markupGeneration,
                               job.printed);
         state.frame.author = engine->author();
-        state.frame.cover = engine->coverImage({ 120, 180 });
+        if (job.captureThumbnail)
+            state.frame.cover =
+                    state.thumbnail.isNull() ? engine->coverImage({ 120, 180 }) : state.thumbnail;
         job.report(OpeningStage::Ready, 100);
     }
     state.modelMs = state.timer.elapsed() - modelStart;
@@ -281,8 +286,8 @@ void openCold(OpeningJob &job, OpeningState &state)
     auto &outcome = state.outcome;
     // A cached book reads no text from Nickel either. A parsed book
     // reads the probed resource from memory afterwards.
-    const bool cached =
-            !job.documentCachePath.isEmpty() && !state.probe.isEmpty() && readable(state)
+    const bool cached = !job.documentCachePath.isEmpty() && !state.probe.isEmpty()
+            && readable(state)
             && (!job.migrateKoboDocumentCache
                 || storage::prepareDocumentCache(
                         { QFileInfo(job.documentCachePath).absolutePath() },
@@ -302,11 +307,14 @@ void openCold(OpeningJob &job, OpeningState &state)
         else if (!state.initial.isEmpty())
             locate(job, state, state.initial);
         if (outcome.ready()) {
+            restoreHostPassage(job);
             job.report(OpeningStage::Ready, 0);
             state.frame = capture(*engine, job.positions, false, job.markup, job.markupGeneration,
                                   job.printed);
             state.frame.author = engine->author();
-            state.frame.cover = engine->coverImage({ 120, 180 });
+            if (job.captureThumbnail)
+                state.frame.cover = state.thumbnail.isNull() ? engine->coverImage({ 120, 180 })
+                                                             : state.thumbnail;
             job.report(OpeningStage::Ready, 100);
         }
     }
@@ -335,8 +343,6 @@ OpeningOutput runOpening(OpeningJob &job)
 {
     OpeningState state;
     auto &outcome = state.outcome;
-    if (!job.coverPath.isEmpty())
-        publishCover(job, state);
     state.timer.start();
     diagnostic("open-start");
     inspectSource(job, state);
@@ -355,6 +361,9 @@ OpeningOutput runOpening(OpeningJob &job)
             openCold(job, state);
         if (outcome.ready() && obsoletePosition)
             outcome.recoveredPosition = true;
+        if (outcome.ready() && job.needPackagePath)
+            outcome.packagePath = Publication::packagePath(state.resources->readOptional(
+                    QStringLiteral("META-INF/container.xml"), 2 * 1024 * 1024));
         // From here only the engine keeps the resources, if it opened them.
         state.resources.reset();
     }

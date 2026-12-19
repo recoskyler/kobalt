@@ -2,6 +2,7 @@
 #include "column_view.h"
 #include "support/qt_compat.h"
 #include "engine_document.h"
+#include "reader_locations.h"
 #include "reader_source.h"
 #include "engine/engine_activity.h"
 #include <lvdocview.h>
@@ -276,6 +277,22 @@ EngineDocument::sourceIndex(const QStringList &anchors, const std::function<bool
     return index;
 }
 
+bool EngineDocument::inWindow(ldomNode *node) const
+{
+    if (windowFirst_ < 0)
+        return true;
+    while (node && !node->isNodeName("DocFragment"))
+        node = node->getParentNode();
+    if (!node)
+        return false;
+    const auto href = enginelocation::spineHref(node);
+    const auto names = spineLocationNames();
+    for (int item = windowFirst_; item <= windowLast_ && item < names.size(); ++item)
+        if (names[item] == href)
+            return true;
+    return false;
+}
+
 QVector<int> EngineDocument::pagesOf(const QStringList &positions, bool rangeEndpoints,
                                      QVector<int> *sourceOrder, std::function<bool()> current) const
 {
@@ -311,12 +328,35 @@ QVector<int> EngineDocument::pagesOf(const QStringList &positions, bool rangeEnd
             auto pointer = entry.pointer;
             if (exclusive && !pointer.isNull())
                 pointer.prevVisibleChar(false);
-            bool inSlice = true;
+            // In a slice, textBefore() counts the start of the next spine item
+            // as 0, inside a slice that starts at 0, so check the window first.
+            bool inSlice = pointer.isNull() || inWindow(pointer.getNode());
             // An image-only spine item fits in one slice. Its bookmark has
             // page coordinates but no character offset inside a text range.
-            if (slices() && !pointer.isNull() && spineItemText() > 0) {
+            if (inSlice && slices() && !pointer.isNull() && spineItemText() > 0) {
+                // The pages after the end of the slice show the start of
+                // the next slice until that slice has its layout. Text on
+                // them is on those pages.
+                const bool lookAhead = visiblePages_ > 0 && !sliceLookAheadHidden_;
+                const int end = lookAhead
+                        ? qMin(spineItemText(),
+                               sliceForcedEnd_ > 0 ? sliceForcedEnd_ : sliceFirst_ + sliceReach())
+                        : sliceEnd_;
                 const int before = textBefore(qstring(pointer.toString()));
-                inSlice = before >= sliceFirst_ && before < sliceEnd_;
+                // The layout holds each block that starts before its end as
+                // a whole, so the text of the last block runs past the end.
+                int blockStart = before;
+                if (lookAhead) {
+                    auto *block = pointer.getNode();
+                    while (block && (block->isText() || block->getRendMethod() != erm_final))
+                        block = block->getParentNode();
+                    if (block && !block->isNodeName("DocFragment")) {
+                        const int start = textBefore(qstring(ldomXPointer(block, 0).toString()));
+                        if (start >= 0)
+                            blockStart = start;
+                    }
+                }
+                inSlice = before >= sliceFirst_ && blockStart < end;
             }
             const int y = inSlice && !pointer.isNull() ? pointer.toPoint().y : -1;
             entry.page[exclusive] = y < 0
@@ -364,13 +404,13 @@ AnnotationToken sourceWord(ColumnView *engine, QSize size, ldomXPointerEx hit,
         return result;
     }
     // Collect a bounded window in this rendered block, retaining a pointer for
-    // every UTF-16 unit. Inline markup must not introduce word boundaries.
-    auto previous = [](ldomXPointerEx &p) { return p.prevVisibleChar(true); };
+    // every UTF-16 unit. Stop at hard breaks but keep inline words together.
+    auto previous = [](ldomXPointerEx &p) { return p.prevVisibleChar(true, true); };
     auto next = [](ldomXPointerEx &p) {
-        if (!p.nextVisibleChar(true))
+        if (!p.nextVisibleChar(true, true))
             return false;
         if (p.getOffset() == p.getNode()->getText().length())
-            return p.nextVisibleChar(true);
+            return p.nextVisibleChar(true, true);
         return true;
     };
     if (hit.getOffset() >= hit.getNode()->getText().length() && !previous(hit))
@@ -969,7 +1009,7 @@ AnnotationPageEdges EngineDocument::annotationPageEdges()
             if (section(before.getNode()) != section(after.getNode()))
                 return false;
             // A table-of-contents chapter can begin inside one spine document.
-            std::vector<LVTocItem *> pending{ engine_->getToc() };
+            std::vector<LVTocItem *> pending{ engine_->getDocument()->getToc() };
             while (!pending.empty()) {
                 auto *item = pending.back();
                 pending.pop_back();
@@ -1860,21 +1900,26 @@ QVector<QRect> EngineDocument::rangeRects(const QString &start, const QString &e
                 continue;
         }
         ldomXRange range(first, last);
-        LVArray<lvRect> rectangles;
-        range.getSegmentRects(rectangles, includeImages);
-        for (int i = 0; i < rectangles.length(); ++i) {
-            const auto &r = rectangles[i];
-            lvPoint top(r.left, r.top), bottom(r.right, r.bottom);
-            if (!engine_->docToWindowPoint(top) || !engine_->docToWindowPoint(bottom, true))
-                continue;
-            const auto clipped = QRect(qMin(top.x, bottom.x), qMin(top.y, bottom.y),
-                                       qAbs(bottom.x - top.x), qAbs(bottom.y - top.y))
-                                         .intersected(QRect(QPoint(), size_));
-            if (!clipped.isEmpty())
-                result.append(clipped);
-        }
+        appendRangeRects(range, includeImages, result);
     }
     return result;
+}
+
+void EngineDocument::appendRangeRects(ldomXRange &range, bool includeImages, QVector<QRect> &result)
+{
+    LVArray<lvRect> rectangles;
+    range.getSegmentRects(rectangles, includeImages);
+    for (int i = 0; i < rectangles.length(); ++i) {
+        const auto &r = rectangles[i];
+        lvPoint top(r.left, r.top), bottom(r.right, r.bottom);
+        if (!engine_->docToWindowPoint(top) || !engine_->docToWindowPoint(bottom, true))
+            continue;
+        const auto clipped = QRect(qMin(top.x, bottom.x), qMin(top.y, bottom.y),
+                                   qAbs(bottom.x - top.x), qAbs(bottom.y - top.y))
+                                     .intersected(QRect(QPoint(), size_));
+        if (!clipped.isEmpty())
+            result.append(clipped);
+    }
 }
 
 namespace {
@@ -1936,6 +1981,7 @@ struct EngineDocument::SearchText
     ldomXPointerEx next, end;
     QVector<Block> blocks;
     bool done = false;
+    bool matchCase = false;
     QString query, pattern, origin;
     SearchScope scope = SearchScope::Book;
     SearchBounds bounds;
@@ -1967,7 +2013,8 @@ bool EngineDocument::prepareSearch()
     while (!cache.done && budget.elapsed() < 8) {
         lString32 text;
         LVArray<ldomSearchOrigin> origins;
-        if (!ldomPrepareSearchBlock(cache.next, cache.end, text, origins, searchFlags)) {
+        if (!ldomPrepareSearchBlock(cache.next, cache.end, text, origins, searchFlags,
+                                    !cache.matchCase)) {
             cache.done = true;
             break;
         }
@@ -2041,10 +2088,14 @@ EngineDocument::SearchBounds EngineDocument::searchBounds(SearchScope scope, con
             document->setChapters(contents_, graph_);
         const auto links = document->chapters();
         const auto selected = document->chapterAround(links, origin);
+        const auto boundary = [&](int entry) {
+            auto anchor = document->chapterPosition(links, entry);
+            return anchor.isNull() ? links[entry].position : qstring(anchor.toString());
+        };
         if (selected.current >= 0)
-            bounds.lower = links[selected.current].position;
+            bounds.lower = boundary(selected.current);
         if (selected.next >= 0)
-            bounds.upper = links[selected.next].position;
+            bounds.upper = boundary(selected.next);
     } else {
         const int page = view->getBookmarkPage(position);
         QString boundary;
@@ -2141,6 +2192,20 @@ QVector<SearchHit> EngineDocument::searchDetailsLoaded(QVector<SearchHit> hits, 
     return hits;
 }
 
+static bool searchWordCharacter(const QString &text, int index)
+{
+    if (index < 0 || index >= text.size())
+        return false;
+    if (text.at(index).isLowSurrogate() && index && text.at(index - 1).isHighSurrogate())
+        --index;
+    uint ch = text.at(index).unicode();
+    if (text.at(index).isHighSurrogate() && index + 1 < text.size()
+        && text.at(index + 1).isLowSurrogate())
+        ch = QChar::surrogateToUcs4(text.at(index), text.at(index + 1));
+    return QChar::isLetterOrNumber(ch) || QChar::isMark(ch)
+            || QChar::category(ch) == QChar::Punctuation_Connector;
+}
+
 SearchBatch EngineDocument::searchLoaded(const QString &query, SearchCursor cursor, int maximum,
                                          SearchScope scope, bool details,
                                          const std::function<bool()> &current)
@@ -2155,9 +2220,17 @@ SearchBatch EngineDocument::searchLoaded(const QString &query, SearchCursor curs
     }
     ensureSearchText();
     auto &cache = *searchText_;
+    if (cache.matchCase != cursor.options.matchCase) {
+        // Keep the scope bounds, but rebuild the normalized text in worker batches.
+        cache.matchCase = cursor.options.matchCase;
+        cache.blocks.clear();
+        cache.next = ldomXRange(engine_->getDocument()->getRootNode(), true).getStart();
+        cache.done = false;
+        cache.query.clear();
+    }
     if (cache.query != query) {
         cache.query = query;
-        cache.pattern = qstring(ldomFoldSearchPattern(cre(query), searchFlags));
+        cache.pattern = qstring(ldomFoldSearchPattern(cre(query), searchFlags, !cache.matchCase));
     }
 
     if (cache.pattern.isEmpty()) {
@@ -2214,6 +2287,10 @@ SearchBatch EngineDocument::searchLoaded(const QString &query, SearchCursor curs
         }
         // CREngine's literal search includes overlapping matches.
         cursor.offset = found + 1;
+        if (cursor.options.wholeWords
+            && (searchWordCharacter(block.text, found - 1)
+                || searchWordCharacter(block.text, found + cache.pattern.size())))
+            continue;
         auto range = block.sourceRange(found, found + cache.pattern.size() - 1);
         auto &start = range.first;
         auto &end = range.second;
@@ -2408,18 +2485,13 @@ SearchBatch EngineDocument::searchText(const QString &query, SearchCursor cursor
         result.done = !current || current();
         return result;
     }
-    if (cursor.prepareWholeBook && windowFirst_ >= 0) {
-        const auto ready = prepareFullDocument(current);
-        if (ready == FullDocument::Stopped)
-            return result;
-        if (ready == FullDocument::Ready) {
-            if (full_->setSearchBounds(bounds))
-                return full_->searchLoaded(query, cursor, maximum, scope, details, current);
-            result.done = true;
-            return result;
-        }
-        cursor.prepareWholeBook = false;
+    if (cursor.useWholeBook && fullDocumentReady()) {
+        if (full_->setSearchBounds(bounds))
+            return full_->searchLoaded(query, cursor, maximum, scope, details, current);
+        result.done = true;
+        return result;
     }
+    cursor.useWholeBook = false;
     if (windowFirst_ < 0 || slicePages_ <= 0) {
         if (setSearchBounds(bounds))
             return searchLoaded(query, cursor, maximum, scope, details, current);
@@ -2491,6 +2563,7 @@ SearchBatch EngineDocument::searchText(const QString &query, SearchCursor cursor
         if (document != this && cursor.item < windowFirst_)
             last = qMin(last, windowFirst_ - 1);
         SearchCursor local;
+        local.options = cursor.options;
         local.block = cursor.block;
         local.offset = cursor.offset;
         local.previousStart = cursor.previousStart;

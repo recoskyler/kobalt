@@ -7,7 +7,7 @@
 #include "light_panel.h"
 #include "platform/api/light_controls.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "platform/api/display_refresh.h"
 #include <QHideEvent>
 #include <QHBoxLayout>
@@ -136,13 +136,11 @@ LightPanel::LightPanel(LightControls &light, QWidget *parent)
     swipeTip = new ui::InterfaceLabel(this);
     swipeTip->setObjectName("lightSwipeTip");
     swipeTip->setWordWrap(true);
-    ui::readerStyle(
-            swipeTip,
-            ui::styles::font(metrics::text::secondary)
-                    + "font-style:italic;background:transparent;color:palette(placeholder-text);");
+    ui::setTreeLook(swipeTip,
+                    ui::looks::font(metrics::text::secondary).slanted().transparent().captionInk());
     swipeRow = new SwipeBand(this);
     swipeRow->setObjectName("lightSwipeBand");
-    ui::readerStyle(swipeRow, "QWidget{background:transparent;}");
+    ui::setTreeLook(swipeRow, ui::Look().transparent());
     auto *tipLayout = new QHBoxLayout(swipeRow);
     tipLayout->setContentsMargins(
             metrics::panel::contentMargins.left(), metrics::panel::contentMargins.top() + ui::px(4),
@@ -212,12 +210,11 @@ bool LightPanel::open()
     return true;
 }
 
-void LightPanel::setEdgeGesturesEnabled(bool enabled)
+void LightPanel::setEdgeGesturesEnabled(bool brightness, bool warmth)
 {
-    if (edgeGesturesEnabled == enabled) {
-        return;
-    }
-    edgeGesturesEnabled = enabled;
+    edgeGesturesEnabled = brightness;
+    swipeTip->setText(
+            strings::get(warmth ? "light_panel.swipe_hint" : "light_panel.brightness_swipe_hint"));
     layoutPanel();
 }
 
@@ -303,8 +300,6 @@ void LightPanel::refreshValues()
     automaticWarmth->setVisible(light.hasAutomaticWarmth());
     automaticWarmth->setChecked(light.automaticWarmth());
     automaticRows->setVisible(sensor || light.hasAutomaticWarmth());
-    swipeTip->setText(
-            strings::get(warmth ? "light_panel.swipe_hint" : "light_panel.brightness_swipe_hint"));
     if (warmth) {
         if (!warmthSlider->interacting()) {
             const int minimum = light.warmthMinimum(), range = light.warmthMaximum() - minimum;

@@ -10,15 +10,23 @@ The Rendering engine setting selects how Blaze lays out the book.
 
 | Mode | What happens when a book opens |
 | --- | --- |
-| Hybrid (default) | Blaze opens at the saved passage using chapter layout, then prepares the whole book in the background. The reader adopts the completed layout on a page turn. Another appearance or a rotation goes back to the chapter, and the whole book follows again. |
+| Hybrid (default) | Blaze opens at the saved passage using chapter layout, then prepares the whole book in the background. The reader adopts the completed layout on a page turn. Another appearance or a rotation goes back to the chapter, and the whole book follows again. A rotation back to a page size whose layout the whole book kept stays in the whole book. |
 | More accurate | Blaze lays out the whole book before it opens. The reader has exact page numbers from the start. |
 | Fast (debug override) | Blaze keeps using chapter layout. This exercises reading, search and navigation while whole-book pages are unavailable. |
 
 Some content needs whole-book layout even in chapter mode, including linked footnotes when the reader shows them below the text. See [reader settings](reader/settings.md), [navigation](reader/navigation.md) and [layout validation](validation/layout.md).
 
+## Engine docs
+
+| File | Covers |
+| --- | --- |
+| [Blaze source and provenance](engines/blaze.md) | The fork, licenses, upstream changes, extensions and cache compatibility |
+| [Shared locations](engines/locations.md) | The engine-independent position format and its conversion in Blaze |
+| [Page estimate](engines/page-estimate.md) | The page map of chapter mode, its accuracy and cost, and Fast mode behavior |
+
 ## Hybrid on Kobo
 
-Most Kobo models use one processor core, including the Clara BW. KOReader’s device table marks only the Elipsa, the Sage, the Elipsa 2E, the Libra Colour and the Clara Colour as multi-core. On one core, the reader window, the engine worker and the whole-book build share that core with each other and with Nickel. A Kobo is about 25 to 40 times slower than the Mac for layout work (see [Cost](engines/migration.md#cost)). Hybrid stays fast on these devices because of the rules below. Keep them when you change Blaze, its adapter or the reading session.
+Most Kobo models use one processor core, including the Clara BW. KOReader’s device table marks only the Elipsa, the Sage, the Elipsa 2E, the Libra Colour and the Clara Colour as multi-core. On one core, the reader window, the engine worker and the whole-book build share that core with each other and with Nickel. A Kobo is about 25 to 40 times slower than the Mac for layout work (see [Cost](engines/page-estimate.md#cost)). Hybrid stays fast on these devices because of the rules below. Keep them when you change Blaze, its adapter or the reading session.
 
 ### The reader comes first
 
@@ -27,14 +35,24 @@ Most Kobo models use one processor core, including the Clara BW. KOReader’s de
 - The engine worker and the whole-book build have a stack of 8 MiB on every platform, `engineThreadStackBytes` in [engine_worker.h](../src/engine/engine_worker.h). Layout calls itself once for each nested element, and the default stack of a secondary thread differs between platforms: 524 KiB on macOS and the process stack limit on Linux. Blaze also stops creating elements below 56 levels, which keeps the deepest text in reach of search.
 - A step that is not needed for the next page waits for idle time. The documents that a turn or an appearance change replaced are destroyed after the neighbour pages, because their teardown can write the parsed-book cache. While the reader shows the whole book, the parsed-book cache is written in idle steps, so closing has little left to write.
 - A change of appearance or a rotation goes back to the chapter. A new layout of the whole book would hold up the reader. The whole book follows in the background.
+- A rotation keeps the whole book that was shown. The background build lays out that document for the new page size and does not open the book again, so the document keeps the layout of the old page size as its [alternate layout](reader/viewport.md#layout-reuse-when-rotating). A rotation back then swaps the two layouts in the whole book: the reader does not go back to the chapter and nothing is built. A change of appearance drops the kept document. If the layout of the whole book is above the alternate-layout budget, a rotation back goes to the chapter and lays out the kept document again. The same applies when the kept layout no longer fits, for example after a change of the reading density: the rotation never lays out the whole book itself.
 - A next slice that a tap stops keeps the pages that it drew, so the turn does not draw them again.
-- When the whole book is ready, idle time prepares the turn that adopts it. The whole book goes to the page on screen and draws the page after it, with the changed rectangle against the page on screen, the targets of its links and the pages of its contents. The turn then only changes documents. A close request stops preparation at its next check. If the reader returns to the book, preparation resumes. In two columns the whole book can pair the columns into screens otherwise than the chapter. A turn stays in the chapter if switching would repeat or skip a column. A numbered jump uses the chapter’s page number and switches only if the whole book shows the same spread. A jump to a passage can switch directly. A turn or jump that stays in the chapter keeps its layout, so lookups such as bookmark pages stay valid. They start again when a frame of the whole book reaches the reader. The whole book keeps the chapter files that the Nickel position codec parsed for the chapter, because that cache belongs to the open book. A turn in the chapter moves the page on screen, and the next idle moment prepares again. A backward turn draws its page itself.
+- Idle time opens the next spine item ahead, or the previous one from the first page of a spine item. It also builds the contents and chapter graph indexes of that item, so the turn into it does not build them.
+- When the whole book is ready, idle time prepares the turn that adopts it. The whole book goes to the page on screen and draws the page after it, with the changed rectangle against the page on screen. It also prepares the page numbers for the table of contents. The turn adopts that layout and collects the hit regions of the displayed links. It checks the source markup of each link. Selecting an unmarked link resolves its destination and checks for a note. A tap that only asks whether the link is a note reads the markup of a destination in another spine item from its file, and lays that item out only when the link looks like a note reference. A close request stops preparation at its next check. If the reader returns to the book, preparation resumes. In two columns the whole book can pair the columns into screens otherwise than the chapter. A turn stays in the chapter if switching would repeat or skip a column. A numbered jump uses the chapter’s page number and switches only if the whole book shows the same spread. A jump to a passage can switch directly. A turn or jump that stays in the chapter keeps its layout, so lookups such as bookmark pages stay valid. They start again when a frame of the whole book reaches the reader. The whole book keeps the chapter files that the Nickel position codec parsed for the chapter, because that cache belongs to the open book. A turn in the chapter moves the page on screen, and the next idle moment prepares again. A backward turn draws its page itself.
 
 ### Do each piece of work once
 
 - The text measurements of the page estimate, search and links do not depend on the layout. A new document of the same book takes them over, so an appearance change does not measure the book again.
 - A selection that spans chapters reads its text one chapter at a time on the engine worker. To draw a saved highlight, the chapter layout first checks whether the range intersects the page. It checks unfamiliar endpoints against their source chapters and keeps the result for later turns with the same appearance. Only the displayed chapter supplies glyph rectangles and handles.
 - The contents place a spine item without a layout at its start, or by its characters. Neither needs a read of its XHTML.
+- The contents index computes the page of each entry once. It reads the entries from the document and does not use the engine's own pass over them, which would place each entry again.
+- A slice ends at a paragraph that starts a page. That includes a paragraph whose source starts with white space that the layout does not show, as in `<p>` followed by a line break. Without such a cut, the whole spine item is laid out several times.
+- Dark mode and outline thickness change pixels only. A whole book that is built but not shown yet takes the same change and is not built again.
+- An image load draws again only the pages that showed a placeholder. Text pages and pages whose images were loaded before keep their pixels.
+- A drawn image keeps its decoded pixels at the size it is drawn, so a page that leaves the page cache does not decode its images again. A new layout of the book keeps them. They use at most a quarter of the memory above the reserve of a whole-book build, or 24 MiB where the free memory cannot be read. An image kept at an old size goes first, then the least recently drawn image of another spine item, then of the spine item being read. Images on bookmarked pages go last. The whole book comes first: its memory checks count these pixels as free and drop as many as it needs, a build keeps no new ones while it runs, and a build that runs out of memory drops them all and tries once more. Releasing the book's images also releases these pixels.
+- In dark mode, the reader decides once for each loaded image whether to invert it. A later image load keeps that decision. A placeholder or a failed image gets no decision.
+- The gray placeholder of an image that is not loaded yet is made at the size it is drawn, not at the size of the source image.
+- The pass that turns engine pixels into screen pixels has one loop for each combination of dark mode and byte order, so no pixel pays for the choice.
 - The whole-book build finds the start of each spine item while it builds, in one walk over the fragments. A page turn does not wait for that later.
 - The Nickel position code parses a chapter source once and keeps its text once, with a range for each ID. The reader asks for the place of every page, mostly in the same chapter.
 - Search rules out chapters by their runs of text before it searches them.
@@ -44,7 +62,7 @@ Most Kobo models use one processor core, including the Clara BW. KOReader’s de
 ### Start from what is already known
 
 - Before it measures, Hybrid tries the whole book from the parsed-book cache. That needs no parsing and has the real pages. Without a cache file the try ends at once.
-- The `page_estimate` record keeps the real pages of each spine item for the settings of chapter mode, so a book that opens again shows its counts at once. After an appearance change, the slices keep the opening slice size, so that the saved record still fits. See [Saved](engines/migration.md#saved).
+- The `page_estimate` record keeps the real pages of each spine item for the settings of chapter mode, so a book that opens again shows its counts at once. After an appearance change, the slices keep the opening slice size, so that the saved record still fits. See [Page estimate](engines/page-estimate.md#saved).
 - The engine has room for 16 documents. The whole-book build goes on only while three are free. It drops the kept units first, and without room it waits for a later idle moment.
 
 ### Repaint only for a visible change
@@ -67,4 +85,4 @@ Nickel's event thread runs with idle priority (`SCHED_IDLE`). While Kobalt keeps
 
 Blaze was imported from the local `koblaze` revision `6d3946edf08ef69afe19a3c457b88af126ae64aa`. Its upstream base is `koreader/crengine` at `4ce1aed17e9d7852e047e0b9b0bf6a637486fd97`. It also includes later upstream changes, up to the revision that [Bringing in upstream changes](engines/blaze.md#bringing-in-upstream-changes) records. Changes since the import are in Kobalt’s Git history.
 
-The original audit also examined Crosspoint at `0333cbbe4649f80afafe83061bf1afe9fd372fcf`. The [dependency inventory](engines/inventory.md), [compatibility comparison](engines/compatibility.md), [proposed contract](engines/contract.md) and [migration plan](engines/migration.md) record the design work that preceded Blaze. Kobalt ships Blaze as its only engine.
+Kobalt ships Blaze as its only engine. The design work that preceded Blaze, including a comparison with Crosspoint, is in Git history. The last version of those plans is at commit `203584c2`, in `doc/engines/`.

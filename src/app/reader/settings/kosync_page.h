@@ -3,6 +3,7 @@
 #include "ui/controls/options.h"
 #include "ui/dialogs/modals.h"
 #include "platform/api/keyboard_controller.h"
+#include "platform/api/reader_brand.h"
 #include "sync/kosync_schedule.h"
 #include "reading/native_sync_policy.h"
 #include <QPointer>
@@ -17,13 +18,14 @@ public:
     KosyncPage(QWidget *parent, QWidget *overlayParent, KeyboardFactory keyboard,
                KosyncScheduleEditor &scheduleEditor);
     ~KosyncPage() override;
+    void detach();
     void setAccount(const QString &server, const QString &username, bool signedIn, bool automatic,
                     const QString &system = {});
     void setServerSystem(const QString &system);
     void setSchedule(const kosync::Schedule &schedule);
     // Which platform moments the Automatic sync sheet offers.
     void setScheduleFeatures(bool sleepWake, bool wifi);
-    void setNativeCloudSync(const NativeSyncPolicy &policy);
+    void setNativeCloudSync(const NativeSyncPolicy &policy, ReaderBrand brand);
     void setLastSync(const QDateTime &time);
     void setDeviceName(const QString &name, const QString &defaultName);
     void setFilenameMatching(bool enabled);
@@ -40,6 +42,9 @@ public:
     void clearPassword();
     void dismissEditor();
     QPointer<ui::ModalOverlay> editorDialog;
+    // Only an explicit tab visit starts server detection. Preparing the page
+    // and restoring a selection must not start a network request.
+    std::function<void()> tabOpened;
     std::function<void()> loginRequested, logoutRequested, syncRequested;
 
     // Zen mode's settings page offers Sync now and Automatic sync on their
@@ -68,8 +73,6 @@ private:
     void placeEditor();
     void maskPassword();
     void updateCaptions();
-    void showSyncHelp();
-    void dismissSyncHelp();
     void showMatchingChoices();
     void dismissMatchingChoices();
     void confirmLogout();
@@ -77,7 +80,6 @@ private:
     void showSchedule();
     QPointer<ui::ChoiceModal> logoutDialog_;
     void updateAutomaticCaption();
-    QPointer<ui::NoticeModal> syncHelp_;
     QPointer<ui::NoticeModal> matchingDialog_;
     QPointer<KosyncScheduleEditor> scheduleEditor_;
     QWidget *overlayParent_;
@@ -95,9 +97,10 @@ private:
     ui::CaptionButton *serverButton_, *usernameButton_, *passwordButton_, *deviceNameButton_,
             *matchingButton_;
     ui::DescribedOption *metadataOption_;
-    QPushButton *login_, *logout_, *sync_, *learnMore_;
+    QPushButton *login_, *logout_, *sync_;
     ui::CaptionButton *automaticButton_;
-    QLabel *description_, *sideloadGuidance_, *status_, *lastSync_;
-    QWidget *syncInformation_;
+    QLabel *description_, *status_, *lastSync_;
+    QWidget *syncInformation_, *nativeSyncNotice_;
+    QLabel *nativeSyncTitle_, *nativeSyncStatus_, *nativeSyncDetail_;
 };
 } // namespace kobalt::reader

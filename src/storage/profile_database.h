@@ -3,6 +3,7 @@
 #include <functional>
 
 class QSqlDatabase;
+class QVariant;
 
 namespace kobalt::storage {
 // The profile database stays open on the writer thread while Kobalt runs. See
@@ -16,12 +17,24 @@ bool profileTransaction(const QString &directory,
                         const std::function<bool(QSqlDatabase &)> &operation,
                         QString *error = nullptr);
 
+// Text from a profile column selected as a BLOB, so that embedded NUL
+// characters survive. A field has no byte-order mark: every leading U+FEFF is
+// text, and a Qt decoder must not consume it as an encoding signature.
+QString profileText(const QVariant &value);
+// The UTF-8 bytes to bind for a text column. An empty string binds as empty
+// text, not NULL.
+QByteArray profileBytes(const QString &text);
+// `text` cut to at most `limit` UTF-16 units, without splitting a surrogate pair.
+QString boundedText(QString text, int limit);
+
 // Waits for waiting writes, then folds the log into the main file, returns it
 // to a rollback journal and closes it. With `keepClosed`, every operation
 // fails until reopenProfile(), for example while USB storage is exported or
 // the device powers off. An unused profile can be blocked before its first
 // database operation without starting the writer thread.
 void closeProfile(bool keepClosed = false);
+// Use only while retaining profile ownership across a book switch.
+void closeProfileAfterBook();
 // Queues the same close and block on the writer, after the writes already
 // waiting there, without waiting for it. `closed` runs on the writer thread.
 // The caller decides how long to wait, for example at power-off.

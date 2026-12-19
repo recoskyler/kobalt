@@ -1,5 +1,6 @@
 #pragma once
 #include <QMap>
+#include <QPair>
 #include <QStringList>
 #include <QVector>
 #include <cmath>
@@ -52,7 +53,8 @@ inline bool fitsInterfaceFont(const ReadingFont &font)
 struct FontSources
 {
     QStringList bundled;
-    QString systemDirectory, sideloadDirectory;
+    QString systemDirectory;
+    QStringList sideloadDirectories;
     QStringList systemFiles = {};
     bool operator==(const FontSources &other) const;
 };
@@ -72,6 +74,13 @@ struct EngineFontInputs
     bool operator==(const EngineFontInputs &other) const;
 };
 
+// The files that discovery opens, in the order it opens them: bundled Core
+// Collection files, system files, the system directory, sideloaded files and
+// the remaining bundled files.
+QVector<QPair<QString, FontOrigin>> candidateFontFiles(const FontSources &sources);
+// Path, origin, size and modification time of every candidate file. Equal
+// stamps mean that discovery would open the same unchanged files.
+QByteArray fontDiscoveryStamp(const FontSources &sources);
 // Each source owns all styles of a family. Lower-priority copies are ignored.
 // Empty directories disable discovery for that source.
 // The callback borrows the open face of each selected file during discovery.

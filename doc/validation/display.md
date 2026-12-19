@@ -1,10 +1,10 @@
 # Display refresh checks
 
-Label `display`. Build `mac-tests`, then run `ctest --preset mac -L display` from `platforms/desktop/`. `ctest --preset mac -N -L display` lists its tests.
+Label `display`. Build `mac-tests`, then run `ctest --preset mac -L display` from the repository root. `ctest --preset mac -N -L display` lists its tests.
 
-These checks cover page animations, refresh policies and regions, pixel damage, paint batching, the Library theme surface and the BOOX frame transport. `platform.page-animation` and `platform.page-transition-native` check policy and submission with fake display calls. The `boox` checks use the Android frame transport and queue. `ui.booxAppCanvases` repaints a visible canvas while the activity is inactive. It checks that a rejected clean frame and new partial damage reach the Surface when the activity resumes.
+These checks cover page animations, refresh policies and regions, pixel damage, preview painting, paint batching, the Library theme surface and the BOOX frame transport. `platform.page-animation` and `platform.page-transition-native` check policy and submission with fake display calls. The `boox` checks use the Android frame transport and queue. `ui.booxAppCanvases` repaints a visible canvas while the activity is inactive. It checks that a rejected clean frame and new partial damage reach the Surface when the activity resumes.
 
-`ui.pagePaintsPaperAroundBody` compares reading and sleep snapshots with paper drawn under opaque, undersized, translucent and high-DPI body images. It checks a clipped, mirrored widget render and verifies that a viewport transition covers the old page while the replacement is being laid out.
+`ui.pagePaintsPaperAroundBody` compares reading and sleep snapshots with paper drawn under opaque, undersized, translucent and high-DPI body images. It checks a clipped, mirrored widget render and the placeholder shown during a slow rotation.
 
 `ui.navigationPressKeepsDamageInItsTab` checks that pressing or cancelling each bottom tab repaints only that tab's column, with a panel open or closed and in both themes. It uses a native backing store so a graphics proxy cannot hide broad repaint requests.
 
@@ -18,9 +18,17 @@ The widget keyboard batches key release with the editor change. On MediaTek in t
 
 ## Qt5 refresh adapter
 
-Typing in an annotation note keeps its text refresh when the note field covers a coloured highlight. The covered part keeps its pending cleanup until the page is exposed again. Both Kobo adapters use this rule, and the Qt5 adapter check exercises it through both policy-list ABIs.
+On mxcfb v2, the firmware can send a full automatic update after the screen turns and before Qt flushes its new backing store. The adapter check covers that gap and the first paint. On a Libra 2, check both directions while reading and confirm that the page appears without a black frame.
 
-The Kobo test `pewter.qt5-refresh`, in `tests/pewter/refresh_qt5.cpp`, drives the production Qt5 refresh adapter through both policy-list ABIs, against the firmware Qt 5.2.1 libraries of the prepared Qt5 image. It also checks that a selection drag uses the direct waveform in partial mode, and that the next update redraws the dragged area once with REAGL in full mode. The Qt6 adapter applies the same rule without a pewter check, and the physical refresh speed is not measured. `bash platforms/kobo/build.sh qt5 --check` builds and runs it with the [Kobo adapter tests](kobo.md#pewter-the-fake-nickel).
+Opening a note repairs visible colour highlights on the dimmed page. Repainting that same background during typing keeps the normal text refresh. A change to a highlight can still request a repair. Highlights covered by the note field or Nickel keyboard keep their pending cleanup until the page is exposed again. Both Kobo adapters use this rule, and the Qt5 adapter check exercises it through both policy-list ABIs.
+
+The Kobo test `pewter.qt5-refresh`, in `tests/pewter/refresh_qt5.cpp`, drives the production Qt5 refresh adapter through both policy-list ABIs, against the firmware Qt 5.2.1 libraries of the prepared Qt5 image. It also checks that a selection drag uses the direct waveform in partial mode, and that the next update redraws the dragged area once with REAGL in full mode. The Qt6 adapter applies the same rule without a pewter check, and the physical refresh speed is not measured. `bash cmake/kobo/build.sh qt5 --check` builds and runs it with the [Kobo adapter tests](kobo.md#pewter-the-fake-nickel).
+
+## Android display checks
+
+Use the `KobaltBOOX` log to identify the selected transport and any initialization or submission failure. On BOOX, Qt uses a SurfaceView. Kobalt calls `Surface.addEpdc` before the frame flush. Check REGAL for text, GU for other partial updates and GC for cleaning. Only a physical panel shows whether it flashed. Pending requests retry while the app is active. Pausing the activity or losing focus clears the target surface.
+
+On other Android devices Qt uses a TextureView so the reader can apply its warmth filter. Check the Library after closing a fullscreen book and after rotation. The Library retains the reader frame until the system-bar insets settle or 1.5 seconds elapse, then requests GC. Only the Library draws rules beside the status and navigation bars.
 
 ## Device results and limits
 

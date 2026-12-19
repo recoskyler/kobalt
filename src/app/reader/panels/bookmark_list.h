@@ -14,6 +14,7 @@
 
 namespace kobalt {
 class WordLayoutButton;
+class WordList;
 // Prefer a space between the minimum and maximum excerpt lengths.
 QString elideBookmarkExcerpt(const QString &text, int minimum, int maximum);
 
@@ -62,14 +63,21 @@ public:
 
     std::function<void(const QString &)> sortRequested;
     void setExcerptFont(const QString &family);
+
     // The reading font that excerpts use, at the excerpt size.
-    QFont excerptFont() const;
+    QFont excerptFont() const { return excerptFontFor(excerptFamily); }
+
+    // The same font for `family`, also for views that show an excerpt
+    // while the list is not built.
+    static QFont excerptFontFor(const QString &family);
+
+    bool bookmarksShown() const { return !annotations && !words; }
 
     bool annotationsShown() const { return annotations; }
 
     // The Words tab shows `view` below this list's strip. The strip's action
     // cell then opens every book's words.
-    void setWordsView(QWidget *view);
+    void setWordsView(WordList *view);
     void setLargeWords(bool enabled);
     void showWords();
     // A child panel that covers the whole list, such as every book's words,
@@ -119,7 +127,7 @@ private:
     void closePin();
     void placePin();
     QPushButton *bookmarksTab, *annotationsTab, *wordsTab = nullptr;
-    QWidget *wordsView = nullptr;
+    WordList *wordsView = nullptr;
     QVector<QPointer<QWidget>> coveringPanels;
     bool words = false;
     ui::CaptionDropdown *sortButton;

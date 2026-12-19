@@ -2,7 +2,7 @@
 
 This document describes the reading data that Kobalt exchanges with Nickel on Kobo, what Nickel then sends to Kobo's servers or to a server that replaces them, such as BookOrbit or Grimmory, and how this compares with Nickel's own reader. It lists the mechanism for each item: the Nickel function that Kobalt calls, the source file, the moment and the conditions. Kobalt's own KOSync exchange is a separate mechanism, described in its own section at the end. Update this document in the same change as the code it describes.
 
-Firmware 4.x runs the Qt 5 package (`platforms/kobo/nickel-qt5/`). Firmware 5.x and 6.x run the Qt 6 package (`platforms/kobo/nickel-qt6/`). Shared Kobo code is in `platforms/kobo/common/`. Firmware details that come from a specific version name that version. Recheck them when a new firmware changes behavior.
+Firmware 4.x runs the Qt 5 package (`src/hosts/kobo/nickel-qt5/`). Firmware 5.x and 6.x run the Qt 6 package (`src/hosts/kobo/nickel-qt6/`). Shared Kobo code is in `src/hosts/kobo/common/`. Firmware details that come from a specific version name that version. Recheck them when a new firmware changes behavior.
 
 ## Overview
 
@@ -31,23 +31,23 @@ The page turn must never wait for storage. All writes to Nickel's database use N
 
 ## What Kobalt reads from Nickel
 
-`NativeProgress` (`platforms/kobo/common/native_progress.h`, `nickel-qt5/native_progress.cpp`, `nickel-qt6/native_progress.cpp`) reads the book row on a separate read-only SQLite connection with a 100 ms busy timeout: `ContentID`, `ChapterIDBookmarked`, `DateLastRead`, `ReadStatus`, `___PercentRead`, `ReadStateSynced`, `FirstTimeReading`, `RestOfBookEstimate`, `CurrentChapterEstimate`, `CurrentChapterProgress` and, on Qt 6, `___NumPages`.
+`NativeProgress` (`src/hosts/kobo/common/native_progress.h`, `nickel-qt5/native_progress.cpp`, `nickel-qt6/native_progress.cpp`) reads the book row on a separate read-only SQLite connection with a 100 ms busy timeout: `ContentID`, `ChapterIDBookmarked`, `DateLastRead`, `ReadStatus`, `___PercentRead`, `ReadStateSynced`, `FirstTimeReading`, `RestOfBookEstimate`, `CurrentChapterEstimate`, `CurrentChapterProgress` and, on Qt 6, `___NumPages`.
 
-It checks for a changed committed position after Nickel's signals: the sync manager's `finished()` and `userProfileUpdated()`, and USB `doneProcessing()` and unplug. While the reader is open, the storage worker reads the committed row. The interface thread decodes the position when the result arrives. A newer sync notification or lifecycle read or write supersedes an outstanding poll. A signal that arrives while the device sleeps is checked at wake. Only when these signals cannot be connected does a one-minute check repeat it, and Kobalt logs `native-progress-signals-unavailable`. If another device moved the position, the reader asks before it moves (see [Progress sync](reader/sync.md)).
+It checks for a changed committed position after Nickel's signals: the sync manager's `finished()` and `userProfileUpdated()`, and USB `doneProcessing()` and unplug. When these signals are connected, the read when a book opens counts as the first check (`NativeProgress::readOpening`). It clears the pending change before its query, so a signal that arrives during or after the read starts a check. A failed opening read leaves the first check pending. While the reader is open, the storage worker reads the committed row. The interface thread decodes the position when the result arrives. A newer sync notification or lifecycle read or write supersedes an outstanding poll. A signal that arrives while the device sleeps is checked at wake. Only when these signals cannot be connected does a one-minute check repeat it, and Kobalt logs `native-progress-signals-unavailable`. If another device moved the position, the reader asks before it moves (see [Progress sync](reader/sync.md)).
 
 ## What Kobalt writes to Nickel
 
 ### Reading status at opening
 
-`NativeProgress::markReading`, both packages. Under Nickel's transaction (`DatabaseAdapter::beginTransaction`), `VolumeManager::updateFields` sets `ReadStatus = 1`, `FirstTimeReading = false`, `ReadStateSynced = false` and `HideFromHomePage = false`, as Nickel's `updateReadingStatus` does on firmware 4.46 and 6.0. It does not change the position, the percentage, the estimates or `DateLastRead`. It runs once, before the reader takes input, and does not retry.
+`NativeProgress::markReading`, both packages. Under Nickel's transaction (`DatabaseAdapter::beginTransaction`), `VolumeManager::updateFields` sets `ReadStatus = 1`, `FirstTimeReading = false`, `ReadStateSynced = false` and `HideFromHomePage = false`, as Nickel's `updateReadingStatus` does on firmware 4.46 and 6.0. On firmware 6, reopening a Kobo Stack book already marked as reading preserves its sync flag. It does not change the position, the percentage, the estimates or `DateLastRead`. It runs once, before the reader takes input, and does not retry.
 
 ### Position and progress
 
 `NativeProgress::write`, both packages. The sequence:
 
 1. Stop if a USB, power or progress transition is unresolved (`NativeLifecycle::nativeProgressSaveAllowed`).
-2. Convert the position to Nickel's format. Qt 5 uses `nickel_qt5::stored` (`platforms/kobo/nickel-qt5/native_location.*`). Qt 6 uses `ContentLocation::create` and accepts it only when `ContentLocation::toTENGString` gives back the same position.
-3. Set the connection's busy timeout to 0 (`NativeDatabaseWait`), so a busy database fails at once instead of blocking. Begin Nickel's transaction. If either fails, keep the local position and report "Nickel database is busy".
+2. Convert the position to Nickel's format. Qt 5 uses `nickel_qt5::stored` (`src/hosts/kobo/nickel-qt5/native_location.*`). Qt 6 uses `ContentLocation::create` and checks the result with `ContentLocation::toTENGString`. For a Stack position, TENG returns only the CFI. Kobalt also checks that `toString` retains the full chapter path and CFI.
+3. Set the connection's busy timeout to 0 (`NativeDatabaseWait`), so a busy database fails at once instead of blocking. Begin Nickel's transaction. If either fails, keep the local position and report "Nickel database is busy". Sleep and close try again every 100 ms for up to 2.5 seconds before they report it, and the interface thread stays free between attempts.
 4. Compare the stored row with the progress Kobalt read before. If another writer changed it, stop.
 5. Load a fresh `Volume` with `VolumeManager::getById` and set the fields through Nickel's setters:
    - Position and `DateLastRead`: `VolumeManager::updateBookmark`. The time is the current UTC time, at least one second after the previous stored time. Nickel stores it in whole seconds, as `YYYY-MM-DDTHH:MM:SSZ`.
@@ -62,7 +62,7 @@ It checks for a changed committed position after Nickel's signals: the sync mana
 
 When a supported book has no mapped position, Kobalt writes the last-read date, status, percentage and available estimates without replacing the native bookmark. This includes store KEPUBs on Kobo. Tolino refuses an unmapped position before entering a native transaction, preserving its bookmark metadata and sync flag. On Kobo, the activity-only save preserves the sync flag and skips step 8. The verified activity-only result acknowledges the unchanged bookmark with the new date; Kobalt retains its exact position locally. Store-server reconciliation of this fallback remains unverified.
 
-On Qt 5, step 5 also writes the current chapter's own row for a KEPUB book, as Nickel's firmware 4 reader does at sleep and close. Kobalt finds the chapter row (`ContentType` 9) whose ID, `<book>!<OPF folder>!<path from the OPF>`, matches the position's file, and calls `ShortcoverManager::updatePercentRead` with floor(page in chapter ÷ chapter pages × 100), inside the same transaction. Unlike `CurrentChapterProgress`, this counts the current page as read: page 5 of 9 stores 55 on the chapter row and 0.444 as `CurrentChapterProgress`, as Nickel's firmware 4 reader does. It skips this when the book is finished. Nickel's firmware 6 reader does not write that row: at close it works out the current chapter and its progress, then saves only the book row (`ReadingView::saveProgress` passes them to `updateContentLocation`, which does not use them, and nothing calls `updatePercentRead`). Kobalt's Qt 6 build does the same.
+On Qt 5, step 5 also writes the current chapter's own row for a KEPUB book, as Nickel's firmware 4 reader does at sleep and close. At open, Kobalt reads the OPF path. At save, it looks up the exact chapter ID, `<book>!<OPF folder>!<path from the OPF>`, on the transaction connection and checks the owning book and `ContentType` 9. A sideloaded ID uses the device path without `file://`. If the row exists, Kobalt calls `ShortcoverManager::updatePercentRead` with floor(page in chapter ÷ chapter pages × 100), inside the same transaction. Unlike `CurrentChapterProgress`, this counts the current page as read: page 5 of 9 stores 55 on the chapter row and 0.444 as `CurrentChapterProgress`, as Nickel's firmware 4 reader does. It skips this when the book is finished. Nickel's firmware 6 reader does not write that row: at close it works out the current chapter and its progress, then saves only the book row (`ReadingView::saveProgress` passes them to `updateContentLocation`, which does not use them, and nothing calls `updatePercentRead`). Kobalt's Qt 6 build does the same.
 
 ### Recent book at close
 
@@ -74,7 +74,7 @@ On Qt 5, step 5 also writes the current chapter's own row for a KEPUB book, as N
 
 A stop pauses the session and writes nothing. Nickel's session stays open while the reader is hidden, for example under a Nickel dialog, as it does under a dialog in Nickel's own reader. Only a close, sleep, USB export or power-off ends it, including a sleep while Nickel's browser covers the hidden reader. A reader disposed without a final save, after authorization is lost or with Quit without saving, ends Nickel's session too, but writes no reading time.
 
-Nickel's event thread runs with idle priority: Nickel starts it with `QThread::IdlePriority`, which Qt maps to `SCHED_IDLE` on Linux. It gets the processor only when no other thread needs it, so while the device is busy a write there can take seconds while using milliseconds of processor time, and no busy timeout catches that. Kobalt runs no write there and never waits for that thread. `endReadingSession` only queues the session's events to it. Because Kobalt calls `endReadingSession` inside its transaction, the event thread's insert into `Event` waits for Kobalt's commit; it cannot hold the database while the progress write begins.
+Nickel's event thread runs with idle priority: Nickel starts it with `QThread::IdlePriority`, which Qt maps to `SCHED_IDLE` on Linux. It gets the processor only when no other thread needs it, so while the device is busy a write there can take seconds while using milliseconds of processor time, and no busy timeout catches that. Kobalt runs no write there and never waits for that thread. `endReadingSession` only queues the session's events to it. Because Kobalt calls `endReadingSession` inside its transaction, the event thread's insert into `Event` waits for Kobalt's commit; it cannot hold the database while the progress write begins. The start of a session is different. The event thread writes its events (types 46, 3 and 1020) after the book opens, while the device is busy laying it out, and can hold the database for more than a second. On a Clara BW, a close 0.6 seconds after War and Peace opened found the database busy, while the `Event` rows of that start were written over the next two seconds.
 
 ### Reading sessions and events
 
@@ -90,7 +90,7 @@ Nickel keeps these events in memory until `EventEngine::savePendingEvents` write
 
 ### Native page history
 
-The optional `Event::setExtraData` hook in `platforms/kobo/common/native_event_history.cpp` limits the page samples in type 46 events. At 10,000 samples, it removes the oldest paired `eventTimestamps` and `wordCounts` entries. It retains at least 5,000 samples, including the whole session that crosses that boundary. A session can therefore keep the history above either limit. Missing, malformed or ambiguous boundaries leave the history unchanged.
+The optional `Event::setExtraData` hook in `src/hosts/kobo/common/native_event_history.cpp` limits the page samples in type 46 events. At 10,000 samples, it removes the oldest paired `eventTimestamps` and `wordCounts` entries. It retains at least 5,000 samples, including the whole session that crosses that boundary. A session can therefore keep the history above either limit. Missing, malformed or ambiguous boundaries leave the history unchanged.
 
 The hook runs only on Nickel's event thread. It uses the decoded map that Nickel is already updating, reads session markers through Nickel's transient cache, and lets the normal event save persist the result. It does not write the database separately. Both Nickel's reader and Kobalt use this path while the hook is installed. Calls on the main thread or another worker pass through unchanged.
 
@@ -131,7 +131,7 @@ These tables compare what Nickel's own reader and Kobalt write and send for the 
 
 | Moment and data | Nickel's reader | Kobalt |
 | --- | --- | --- |
-| Open: book row | `ReadStatus` 1, `FirstTimeReading` false, `ReadStateSynced` false. No `DateLastRead`. | The same. |
+| Open: book row | `ReadStatus` 1, `FirstTimeReading` false, `ReadStateSynced` false. No `DateLastRead`. | The same, except that reopening a Stack book already marked as reading preserves its sync flag. |
 | Open: chapter rows | `WordCount` on every chapter, at the first open, counted on a worker thread from the book file (KEPUB only) | Nothing; see below |
 | Page turn | No database write; `pageTurned` event | The same |
 | Sleep and close: book row | `ChapterIDBookmarked` (`path#kobo.X.Y`), `DateLastRead` (UTC, whole seconds), `___PercentRead`, `RestOfBookEstimate`, `CurrentChapterEstimate`, `TimeSpentReading`, `CurrentChapterProgress` | The same columns, in the same formats |
@@ -185,14 +185,14 @@ A book whose Nickel content ID is not a `file:///` path came through Nickel's sy
 - `platform.native-progress` and `model.reading-progress`: progress signals and position rules.
 - `lifecycle.closeWritesPositionBeforeNativeTime` and `lifecycle.sleepWritesPositionBeforeNativeTime`: the progress write comes before the reading-time finish at close and sleep, and the failure handling of both. The Kobo session itself runs only on Nickel; check it on Kobo devices running firmware 4 and 6.
 - `pewter.event-history`, in both Kobo SDKs: the 10,000 trigger, whole-session retention, malformed histories, preserved fields and event-thread guard.
-- `pewter.progress`, in both Kobo SDKs: the status at opening, the position and progress write, the recent book at close, and their failure paths, as described above. It runs the firmware adapters against [pewter](validation/kobo.md#pewter-the-fake-nickel), a fake Nickel, with `bash platforms/kobo/build.sh qt5 --check` and `qt6 --check`.
+- `pewter.progress`, in both Kobo SDKs: the status at opening, the position and progress write, the recent book at close, and their failure paths, as described above. It runs the firmware adapters against [pewter](validation/kobo.md#pewter-the-fake-nickel), a fake Nickel, with `bash cmake/kobo/build.sh qt5 --check` and `qt6 --check`.
 - Firmware behavior, such as the upload format and the analytics conditions, cannot be checked by the native tests or pewter. Check it on a device or an emulated Nickel after a firmware or code change, against a local sync server: the stored row after sleep and close, the `PUT .../state` body, and the `AnalyticsEvents` rows and their upload.
 
 When a Nickel symbol that Kobalt resolves at run time is missing on a new firmware, the matching write is skipped or refused. The required ones are listed in each `Api::ready()` in the native files. Optional ones, such as `Volume::setCurrentChapterProgress`, are checked where they are used.
 
 ## KOSync: a separate sync mechanism
 
-KOSync is Kobalt's own sync. It does not use Nickel's sync, and it works the same way on Kobo, Android and desktop. It is used only for books that Nickel's sync does not carry.
+Kobalt uses the KOSync protocol on Kobo, Kindle, PocketBook, Android and desktop. It is used only for books that Nickel's sync does not carry.
 
 ### What is sent
 
@@ -202,16 +202,20 @@ Kobalt talks to the KOSync server over HTTPS with the standard KOSync protocol:
 - To read the server's position, it sends `GET /syncs/progress/{document}`.
 - To save its own position, it sends `PUT /syncs/progress` with five values:
   - `document`: the book's identifier. By default this is an MD5 hash of parts of the file. With filename matching, it is the MD5 hash of the file name.
-  - `progress`: the position in the book.
+  - `progress`: the position in the book, as a CREngine XPointer. For an EPUB book it starts with `/body/DocFragment[N]/body/`. See [Progress sync](reader/sync.md#document-matching-and-metadata).
   - `percentage`: how far into the book, from 0 to 1.
   - `device`: the device name, for example "Kobo Libra Colour (Kobalt)".
   - `device_id`: a random identifier for this installation.
 
 ### Where it lives in the code
 
-- `src/sync/kosync.*`: the account, the requests and the conflict rules.
-- `src/app/reader/window/reader_kosync.cpp`: when the reader syncs.
-- `platforms/kobo/common/native_sync_network.*`: on Kobo, how the connection is made through Nickel's Wi-Fi.
+- `src/sync/kosync.*` manages the account and decides which requests to send.
+- `src/sync/kosync_transport.*` handles server discovery, requests, retries and cancellation.
+- `src/sync/kosync_position.*` normalizes positions for upload and comparison.
+- `src/sync/kosync_progress.*` identifies documents, encodes and reads progress, and resolves conflicts.
+- `src/app/reader/controllers/kosync_controller.cpp`: when the reader syncs.
+- `src/hosts/kobo/common/native_sync_network.*`: on Kobo, how the connection is made through Nickel's Wi-Fi.
+- `src/hosts/kindle/network.cpp`: how Kindle checks for a Wi-Fi connection and restores the radio after a silent sync.
 - `kosync.json`: the saved account and its settings. See [Storage compatibility](storage.md).
 
 ### How it touches Nickel

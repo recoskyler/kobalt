@@ -15,7 +15,7 @@ function(kobalt_local_engine)
 
     find_program(KOBALT_HOST_PKG_CONFIG pkg-config NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     # Keep the generated-header directory in sync with the include-path filter
-    # in platforms/kobo/syntax.cmake.
+    # in cmake/kobo/syntax.cmake.
     set(build "${CMAKE_CURRENT_BINARY_DIR}/blaze")
     set(pkgconfig "${prefix}/lib/pkgconfig")
     # The same search paths as dependencies/CMakeLists.txt uses for a Kobo SDK.
@@ -46,8 +46,8 @@ function(kobalt_local_engine)
         -DAUTO=OFF -DFREETYPE=ON -DHARFBUZZ=ON -DLIBPNG=ON -DLIBJPEG=ON -DLIBWEBP=ON -DGIF=ON -DLUNASVG=ON
         -DZLIB=ON -DUTF8PROC=ON -DFRIBIDI=ON -DLIBUNIBREAK=ON
         -DMATHML=ON)
-    if(KOBALT_KINDLE AND CMAKE_CROSSCOMPILING)
-        # The Kindle SDK keeps zlib in its runtime prefix outside the sysroot.
+    if((KOBALT_KINDLE OR KOBALT_POCKETBOOK) AND CMAKE_CROSSCOMPILING)
+        # The standalone device SDKs keep zlib in its runtime prefix outside the sysroot.
         list(APPEND options
             "-DCMAKE_C_STANDARD_INCLUDE_DIRECTORIES=${ZLIB_INCLUDE_DIRS}"
             "-DCMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES=${ZLIB_INCLUDE_DIRS}")
@@ -75,7 +75,7 @@ function(kobalt_local_engine)
         DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND ""
         CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env ${environment}
             "${CMAKE_COMMAND}" -S <SOURCE_DIR> -B <BINARY_DIR> -G Ninja ${options}
-        BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target crengine
+        BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target crengine --parallel "${KOBALT_DEPENDENCY_JOBS}"
         BUILD_ALWAYS TRUE USES_TERMINAL_BUILD TRUE
         BUILD_BYPRODUCTS "${build}/libcrengine.a")
     set(CRENGINE_SOURCE "${engine}" PARENT_SCOPE)

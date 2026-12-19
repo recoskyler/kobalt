@@ -2,7 +2,7 @@
 
 This document describes what Kobalt does on a Kobo that costs power: its timers, how it learns about changes, and when it turns Wi-Fi on or off. It also describes Nickel's own Wi-Fi rules, because Kobalt's choices depend on them. For a plain-language summary, see the [user guide](guide.md). Update this document in the same change as the code it describes.
 
-Firmware 4.x runs the Qt 5 package (`platforms/kobo/nickel-qt5/`). Firmware 5.x and 6.x run the Qt 6 package (`platforms/kobo/nickel-qt6/`). Shared Kobo code is in `platforms/kobo/common/`. Firmware details that come from a specific version name that version.
+Firmware 4.x runs the Qt 5 package (`src/hosts/kobo/nickel-qt5/`). Firmware 5.x and 6.x run the Qt 6 package (`src/hosts/kobo/nickel-qt6/`). Shared Kobo code is in `src/hosts/kobo/common/`. Firmware details that come from a specific version name that version.
 
 ## Principles
 
@@ -29,7 +29,7 @@ One other timer can repeat:
 | --- | --- | --- | --- |
 | Reader check fallback | 65 s, pushed back by every minute tick | Only fires when the minute tick is not running: the reader is hidden or asleep but awake enough for timers. Stops when no book is open | `ReaderCoordinator` timer |
 
-KOSync while reading has no timer. When the reader shows a new position, after a page turn, a jump or a link, it syncs if the chosen interval has passed since the last sync. On Kobo the interval counts real time, also while Nickel keeps the device in standby between page turns (`CLOCK_BOOTTIME`, the same clock as the reading duration): 30 seconds for every page, or 1, 5, 15 (default), 30 or 60 minutes. A book left open wakes nothing for KOSync; its last position goes up at the next page or, if those syncs are on, at sleep or close. It needs a signed-in account with automatic sync on, a book that Nickel's sync does not carry, and an interval other than never (`Reader::syncKosyncWhileReading` in `src/app/reader/window/reader_kosync.cpp`).
+KOSync while reading has no timer. When the reader shows a new position, after a page turn, a jump or a link, it syncs if the chosen interval has passed since the last sync. On Kobo the interval counts real time, also while Nickel keeps the device in standby between page turns (`CLOCK_BOOTTIME`, the same clock as the reading duration): 30 seconds for every page, or 1, 5, 15 (default), 30 or 60 minutes. A book left open wakes nothing for KOSync; its last position goes up at the next page or, if those syncs are on, at sleep or close. It needs a signed-in account with automatic sync on, a book that Nickel's sync does not carry, and an interval other than never (`KosyncController::syncWhileReading` in `src/app/reader/controllers/kosync_controller.cpp`).
 
 ## Timers that run only for a short time
 
@@ -58,11 +58,11 @@ The diagnostic log and the profile writer each use their own thread. They wait w
 | Sync | `N3SyncManager::finished`, `userProfileUpdated` | `common/native_progress.cpp` |
 | Battery | `battery_level`, `battery_changed`, plug and AC signals | `common/native_battery.cpp` |
 | Wi-Fi | `WirelessManager::wifiEnabled`, `networkConnected`, `networkDisconnected`, `linkQualityForConnectedNetwork` | `common/native_wifi.cpp` |
-| Bluetooth | `BluetoothManager::adapterPowered`; the D-Bus owner of `org.bluez` (or `com.kobo.mtk.bluedroid` on firmware 4 MediaTek devices); one asynchronous `Properties.Get` of `Adapter1.Powered` at start and when the owner changes | `common/native_bluetooth.cpp` |
+| Bluetooth | `BluetoothManager::adapterPowered`; the D-Bus owner of `org.bluez` (or `com.kobo.mtk.bluedroid` on firmware 4 MediaTek devices); one asynchronous `Properties.Get` of `Adapter1.Powered` at start and when the owner changes. For connected devices, the same service's `PropertiesChanged` of `Device1.Connected`, `InterfacesAdded` and `InterfacesRemoved`, and one asynchronous `ObjectManager.GetManagedObjects` each time the adapter powers on. Nickel has no signal for a disconnected device | `common/native_bluetooth.cpp` |
 
 The reader once checked Nickel's state every 250 ms. That poll is gone; the minute tick above is what remains.
 
-Closing, sleep, USB and shutdown wait for pending saves without a poll. Each save reports its end with `saves::settled()` (`src/support/save_wait.h`): the profile writer thread after each write, the bookmark and annotation saves, the book's activity and appearance saves, the annotation export and, on Kobo, the reading-time save on Nickel's event thread. The waiting step then checks its own condition again, from the event loop. A `SaveWait` also has one fallback timer of one second (`saveWaitFallback`). It runs the same check, so a save that does not report delays the step but cannot stall it. The opening view's cover read reports its end in the same way. No timer runs while nothing waits.
+Closing, sleep, USB and shutdown wait for pending saves without a poll. Each save reports its end with `saves::settled()` (`src/support/save_wait.h`): the profile writer thread after each write, the bookmark and annotation saves, the book's activity and appearance saves, the annotation export and, on Kobo, the reading-time save on Nickel's event thread. The waiting step then checks its own condition again, from the event loop. A `SaveWait` also has one fallback timer of one second (`saveWaitFallback`). It runs the same check, so a save that does not report delays the step but cannot stall it. No timer runs while nothing waits.
 
 ## What a page turn does not do
 
@@ -70,10 +70,15 @@ A page turn paints the new page and then lets the rest follow from the event loo
 
 - The reading menu, the Text and Layout panels and Settings are not brought up to date while they are hidden. They are marked stale and sync before they show.
 - The page's image and colour regions are read from the page image once for each page, not for every refresh.
-- The text of the page is not read for the rotation placeholder. A rotation reads it.
 - On Kobo, the page event reuses Nickel's record of the book; see [Progress and statistics](reader/progress.md).
 
 ## Wi-Fi
+
+### Kindle sleep and wake
+
+- At sleep, Kindle checks whether its Wi-Fi interface has a connection. With a connection, KOSync has up to two seconds for the final exchange. Without one, the reader keeps the saved position.
+- On wake, connection preparation and sync share the ten-second deadline. If system wireless is enabled, Kobalt can ask the Wi-Fi daemon to turn the radio on for a saved network. It leaves airplane mode alone.
+- After a silent sync, Kobalt turns Wi-Fi off if it enabled the radio. An existing connection or one requested by the user stays on.
 
 ### When Kobalt turns Wi-Fi on
 
@@ -108,7 +113,7 @@ The sleep sync uses only a connection that is already up. If a sync that turned 
 
 #### The Wi-Fi power saver (rules 2 and 3)
 
-`Reader::saveWifiPower` runs as the last step of `preparePresentation`, before the book takes input. At sleep, `Reader::saveWifiPowerAtSleep` runs when `flushKosync` finishes, which is after the sleep sync or at once when there is none. Both ask the host (`ReaderHostServices::turnOffWifi`; on Kobo `saveNativeWifiPower` in `common/native_wifi_power.cpp`). While the feature is disabled, Kobo provides neither this service nor `holdWifiOff`, so rules 2, 3 and 5 do not apply there and only KOSync turns Wi-Fi off. Wi-Fi goes off only when all of these hold:
+`Reader::saveWifiPower` runs as the last step of `preparePresentation`, before the book takes input. At sleep, `Reader::saveWifiPowerAtSleep` runs when `flushKosync` finishes, which is after the sleep sync or at once when there is none. Both ask the host (`ReaderHardware::turnOffWifi`; on Kobo `saveNativeWifiPower` in `common/native_wifi_power.cpp`). While the feature is disabled, Kobo provides neither this service nor `holdWifiOff`, so rules 2, 3 and 5 do not apply there and only KOSync turns Wi-Fi off. Wi-Fi goes off only when all of these hold:
 
 - The setting `turn_off_wifi_on_open` is on (Settings → System → Power management; default off). The current settings cleanup removes this key, so the saver stays off.
 - Kobalt's Bluetooth indicator is off, and a fresh D-Bus query answers that the adapter is off. A stopped Bluetooth stack counts as off. No answer within 1 s counts as unknown and keeps Wi-Fi on.
@@ -122,7 +127,7 @@ It then calls Nickel's `WirelessWorkflowManager::turnWifiOff()`, which also resp
 
 A few seconds after every wake, Nickel's wake routine in `Nickel3Application` calls `WirelessWorkflowManager::connectWirelessSilently()` and then reconnects Bluetooth devices. It does this whether or not Wi-Fi was on before sleep, also after the power saver turned it off, and it starts no sync. Firmware 4.46.23852 and 6.0.279225 both do this. Nickel also calls `connectWirelessSilently()` for image downloads, its browser and store, and after USB. Its store sync connects through `connectWireless` instead.
 
-Kobalt hooks `connectWirelessSilently()` for calls from libnickel (`kobalt_connect_wireless_silently` in `common/native_wifi_power.cpp`, registered in `nickel-qt5/hooks.cpp` and `nickel-qt6/hooks.cpp`). The hook is optional; without it, Nickel connects as before. The reader registers a hold through `ReaderHostServices::holdWifiOff` when it builds. The hook skips Nickel's call and logs `wifi-power-saver` with `moment` `nickel-connection` when all of these hold:
+Kobalt hooks `connectWirelessSilently()` for calls from libnickel (`kobalt_connect_wireless_silently` in `common/native_wifi_power.cpp`, registered in `nickel-qt5/hooks.cpp` and `nickel-qt6/hooks.cpp`). The hook is optional; without it, Nickel connects as before. The reader registers a hold through `ReaderHardware::holdWifiOff` when it builds. The hook skips Nickel's call and logs `wifi-power-saver` with `moment` `nickel-connection` when all of these hold:
 
 - The call comes on the GUI thread.
 - The reader is still open and not closing, and `Reader::wifiPowerSaverApplies` answers yes: the setting is on, Kobalt's Bluetooth indicator is off, the book is not one that Nickel's sync carries, and KOSync is signed out or automatic sync is off.
@@ -153,13 +158,15 @@ Kobalt's choices exist because of these. From firmware 4.46.23836 and 6.0.279225
 
 ## Bluetooth
 
-Kobalt never turns Bluetooth on or off. It only observes it, for the status icon and the Wi-Fi saver.
+Kobalt turns Bluetooth on or off only when the user asks for it in the Connections sheet (see [Settings](reader/settings.md)). It then calls Nickel's own toggle, so Nickel saves the choice as if its own switch had been used (`common/native_radios.cpp`). On firmware 4 that toggle turns Wi-Fi on before Bluetooth. Otherwise Kobalt only observes Bluetooth, for the status icon and the Wi-Fi saver.
+
+The same sheet switches Wi-Fi through Nickel's airplane mode, as Nickel's own Wi-Fi switch does. Kobalt does not turn Wi-Fi off from the sheet while Nickel's own sync runs.
 
 When a Bluetooth remote turns pages, Kobalt posts Nickel's `BluetoothHeartbeatEvent`, at most once every 5 seconds (`reportNativeBluetoothActivity` in `common/native_bluetooth.cpp`). This keeps Nickel from turning Bluetooth off while the remote is in use, as Nickel's own reader does. It applies only to arrow-key presses with a hardware scan code while Bluetooth is powered; on Qt 6 Nickel's `AVRCPButtonFilter` must also classify the key as Bluetooth input. On firmware 4 the same event also restarts the 15-minute Wi-Fi window above, so Wi-Fi stays on longer while a remote is in use.
 
 ## Storage writes
 
-Writing to storage costs power and time on a Kobo, most on devices with an SD card. Kobalt keeps reading state in memory and writes it in batches or at lifecycle boundaries. The formats are in [Storage compatibility](storage.md); this section is about when writes happen.
+Writing to storage costs power and time on a Kobo, most on devices with an SD card. Kobalt keeps reading state in memory and writes it in batches or at lifecycle boundaries. Database, reader settings and cache paths below are relative to `.adds/kobalt/userdata/`. The diagnostic log is relative to `.adds/kobalt/`. See [Storage compatibility](storage.md) for file formats.
 
 ### While reading
 
@@ -167,7 +174,7 @@ Writing to storage costs power and time on a Kobo, most on devices with an SD ca
 | --- | --- | --- |
 | Reading position, reading history, reading speed (`kobalt.sqlite`) | A batch after page turns, at most once every 5 minutes (once a minute at 5% battery or less). Unchanged rows are skipped. | Profile writer thread, `synchronous=NORMAL` |
 | Bookmarks, highlights and notes (`kobalt.sqlite`) | At each edit | Profile writer thread, `synchronous=NORMAL` |
-| Settings (`reader-settings.json`) | When a setting or the appearance changes | `QSaveFile`, profile writer thread |
+| Reader settings (`settings.json`) | When a setting or the appearance changes | `QSaveFile`, profile writer thread |
 | Diagnostic log (`diagnostics/events.jsonl`) | In normal mode, as in release builds, a page turn adds nothing; only failed renders and failed page animations are logged. Verbose mode adds per-turn timing lines. Routine lines are appended 30 seconds after the last one, at most 60 seconds after the first. Warnings, errors and verbose mode use 1 and 5 seconds. | Diagnostic thread, no sync unless the batch has a warning or error |
 | Nickel's database | Nothing on a page turn; Nickel's `pageTurned` event stays in Nickel's memory | |
 
@@ -190,7 +197,7 @@ While the reader sits idle, Kobalt writes nothing to its database or settings fi
 
 Kobalt can delay a suspend, never prevent it for long:
 
-- `PowerManager::canSuspend` (hooked in `nickel-qt5/hooks.cpp` and `nickel-qt6/hooks.cpp`, decided in `native_lifecycle.cpp`) answers false while a save, a USB transition, the sleep-view check or the last KOSync upload (at most 2 s) is still running. It also answers false while a book opens, from the request until the reader is shown. A fallback or error dialog that waits for the user does not keep the device awake. In evaluation packages it also answers false while the scenario player runs, unless the scenario allows standby (`NativeLifecycle::holdAwake`).
+- `PowerManager::canSuspend` (hooked in `nickel-qt5/hooks.cpp` and `nickel-qt6/hooks.cpp`, decided in `native_lifecycle.cpp`) answers false while a save, a USB transition, the sleep-view check or the last KOSync upload (at most 2 s) is still running. It also answers false while a book opens, from the request until the reader is shown. A fallback or error dialog that waits for the user does not keep the device awake. In evaluation packages it also answers false while the scenario player runs, unless the scenario allows standby (`NativeLifecycle::holdAwake`). While a visible reader is not asleep, it also answers false during touch input and for 1 s after the last touch read (`standbyTouchQuiet` in `common/standby_input.cpp`). Nickel reads `/sys/power/wakeup_count` on the GUI thread before it suspends. That read waits while the touch controller holds its kernel wakeup source, so a standby attempt during a long touch freezes the reader, and Kobo's `sickel` watchdog restarts Nickel after about 70 s without a ping. Normal page turns do not change, because Nickel tries standby only 3 s after the last screen update. The sleep screen and stock Nickel screens keep their standby.
 - On firmware 4 only, just before Nickel writes `mem` to `/sys/power/state`, Kobalt checks for touch input that arrived during the preparation or in the last 200 ms (`common/standby_input.cpp`). If there is any, the attempt fails with `EAGAIN` and Nickel tries again later. A touch during an armed attempt takes a one-second kernel wake lock (`kobalt-input`).
 - On firmware 5 and 6 Kobalt only observes the suspend.
 

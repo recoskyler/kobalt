@@ -1,5 +1,5 @@
 #pragma once
-#include "reading/chapter.h"
+#include "model/chapter.h"
 #include "storage/bookmark_store.h"
 #include "storage/record_writer.h"
 #include <QHash>
@@ -129,10 +129,13 @@ public:
     std::function<void()> added;
     // Loading or saving failed. The list and its saved bytes are preserved.
     std::function<void()> failed;
+    // Optional UTC time that dates a new bookmark. Empty uses the system clock.
+    std::function<QDateTime()> utcNow;
 
 private:
     void merge();
     bool save(QVector<Bookmark> bookmarks, QVector<int> pages, const char *reason);
+    void preferBookmarkedImages();
     // `before` is the error count when the save was posted.
     void finishSave(quint64 save, bool ok, const QString &error, quint64 before,
                     const QVector<Bookmark> &bookmarks, const char *reason);

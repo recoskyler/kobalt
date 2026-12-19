@@ -1,4 +1,6 @@
 #include "ui/controls/buttons.h"
+#include "platform/api/keyboard_state.h"
+#include "platform/api/reader_root.h"
 #include "ui/controls/icons.h"
 #include "ui/controls/rows.h"
 #include "ui/controls/paging.h"
@@ -8,10 +10,11 @@
 #include "ui/style/theme.h"
 #include "support/strings.h"
 #include "dictionary_panel.h"
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 #include "dictionaries/manager.h"
+#include "settings/web_search.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/fonts.h"
 #include "ui/style/private_text.h"
 #include <QPainter>
@@ -21,12 +24,63 @@
 #include <QInputMethod>
 #include <QHideEvent>
 #include <QTextDocumentFragment>
+#include <QUrl>
+#include <algorithm>
 
 namespace kobalt {
 namespace metrics = ui::metrics;
 namespace chrome = ui::metrics::chrome;
 
 namespace {
+QString attributionColor(const QWidget *widget)
+{
+    const auto ink = ui::themeColors(widget).ink;
+    return QString("rgba(%1,%2,%3,128)").arg(ink.red()).arg(ink.green()).arg(ink.blue());
+}
+
+class LookupWordLabel final : public ui::PrivateTextLabel
+{
+public:
+    using ui::PrivateTextLabel::PrivateTextLabel;
+
+    void useEditorRendering(bool value) { native = value; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        if (native) {
+            QPainter painter(this);
+            ui::paintLabelText(painter, this);
+        } else
+            ui::PrivateTextLabel::paintEvent(event);
+    }
+
+private:
+    bool native = false;
+};
+
+class EditLookupWord final : public QAbstractButton
+{
+public:
+    explicit EditLookupWord(QWidget *parent) : QAbstractButton(parent)
+    {
+        setFocusPolicy(Qt::StrongFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        const int icon = ui::px(29);
+        ui::paintOpeningIcon(
+                painter, ui::ControlIcon::EditHighlight,
+                QRect(width() - chrome::inset - icon, (height() - icon) / 2, icon, icon),
+                palette().color(QPalette::WindowText));
+        if (hasFocus() || isDown())
+            ui::paintEdges(painter, rect(), Qt::BottomEdge, palette().color(QPalette::WindowText));
+    }
+};
+
 class DictionaryChoiceRow final : public ui::ListRow
 {
 public:
@@ -51,7 +105,7 @@ private:
 } // namespace
 
 DictionaryPanel::DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard)
-    : ui::Panel(parent, Qt::TopEdge), keyboardFactory(std::move(makeKeyboard))
+    : ReadingCard(parent, "dictionaryResize"), keyboardFactory(std::move(makeKeyboard))
 {
     setEdgeWidth(chrome::heavyRule);
     setObjectName("dictionary");
@@ -59,10 +113,17 @@ DictionaryPanel::DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard)
     dictionary->setObjectName("dictionarySelect");
     dictionary->setDropdownIndicator(true);
     dictionary->setRule(Qt::LeftEdge);
-    headword = new ui::PrivateTextLabel(this);
+    headword = new LookupWordLabel(this);
     headword->setObjectName("dictionaryWord");
     headword->setTextFormat(Qt::PlainText);
     headword->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    headword->setAttribute(Qt::WA_TransparentForMouseEvents);
+    editWord = new EditLookupWord(this);
+    editWord->setObjectName("dictionaryEditWord");
+    editWord->setAccessibleName(strings::get("dictionary_panel.edit_lookup"));
+    editWord->stackUnder(headword);
+    editWord->hide();
+    connect(editWord, &QAbstractButton::clicked, this, [this] { editQuery(); });
     edit = new ui::CellButton(ui::ControlIcon::EditHighlight, this);
     edit->setObjectName("dictionaryEdit");
     edit->setRule(Qt::LeftEdge);
@@ -75,16 +136,13 @@ DictionaryPanel::DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard)
     query->setAccessibleName(strings::get("dictionary_panel.lookup_word"));
     query->setInputMethodHints(Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
     query->setTextMargins(chrome::inset, 0, chrome::inset, 0);
-    ui::readerStyle(query,
-                    "QLineEdit{border:none;padding:0;background:palette(window);"
-                            + ui::styles::font(chrome::titleText) + "}");
+    ui::setLook(query,
+                ui::looks::font(chrome::titleText).unedged().padded(0).filled(ui::Tone::Paper));
     query->hide();
     editHint = new ui::InterfaceLabel(strings::get("dictionary_panel.edit_hint"), this);
     editHint->setObjectName("dictionaryEditHint");
     editHint->setWordWrap(true);
-    ui::readerStyle(editHint,
-                    ui::styles::font(chrome::descriptionText)
-                            + "background:transparent;color:palette(placeholder-text);");
+    ui::setTreeLook(editHint, ui::looks::font(chrome::descriptionText).transparent().captionInk());
     editHint->hide();
     submit = new ui::CellButton(ui::ControlIcon::Check, this);
     submit->setObjectName("dictionarySubmit");
@@ -163,11 +221,11 @@ DictionaryPanel::DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard)
     pages = new ui::PagerBar(this, "dictionary");
     pages->counter->setObjectName("dictionaryPages");
     connect(pages->previous, &QPushButton::clicked, this, [this] {
-        text->setPage(text->page() - 1);
+        turnTextPage(-1);
         refresh();
     });
     connect(pages->next, &QPushButton::clicked, this, [this] {
-        text->setPage(text->page() + 1);
+        turnTextPage(1);
         refresh();
     });
     // An ink rule closes the list over the definition.
@@ -175,12 +233,8 @@ DictionaryPanel::DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard)
     dropdown->setObjectName("dictionaryChoices");
     choicesPaging = new ui::PagerBar(dropdown, "dictionaryChoices");
     choicesPaging->counter->setObjectName("dictionaryChoicesPages");
-    connect(choicesPaging->previous, &QPushButton::clicked, this, [this] {
-        optionsPage = choicesPaging->turnTarget(-1);
-        redrawChoices();
-    });
-    connect(choicesPaging->next, &QPushButton::clicked, this, [this] {
-        optionsPage = choicesPaging->turnTarget(1);
+    choicesPaging->onTurn(this, [this](int direction) {
+        optionsPage = choicesPaging->turnTarget(direction);
         redrawChoices();
     });
     dropdown->hide();
@@ -189,17 +243,32 @@ DictionaryPanel::DictionaryPanel(QWidget *parent, KeyboardFactory makeKeyboard)
 
 int DictionaryPanel::rowTop() const
 {
-    return lower ? chrome::heavyRule : 0;
+    return showingCard() ? cardBorder() : lower ? int(chrome::heavyRule) : 0;
 }
 
 int DictionaryPanel::contentBottom() const
 {
-    return height() - (lower ? 0 : chrome::heavyRule);
+    return height() - (showingCard() ? cardBorder() : lower ? 0 : int(chrome::heavyRule));
 }
 
-void DictionaryPanel::place(const QRect &selection)
+void DictionaryPanel::reposition(const QRect &selection, const QRect &readingArea, bool vertical)
 {
     this->selection = selection;
+    this->readingArea = readingArea;
+    this->vertical = vertical;
+    relayoutKeepingPlace();
+}
+
+void DictionaryPanel::relayoutCard()
+{
+    const int minimumHeight = 2 * chrome::actionHeight + 2 * chrome::blockTop
+            + 2 * ui::interfaceLineHeight(text->textFont());
+    const int minimumWidth = ui::px(530) + (canGoBack ? int(chrome::compactCellWidth) : 0);
+    if (!editing && placeCard(readingArea, selection, vertical, { minimumWidth, minimumHeight })) {
+        dropdown->hide();
+        arrange();
+        return;
+    }
     const auto size = parentWidget()->size();
     int h = size.height() * metrics::lookup::heightPercent / 100;
     // A short screen leaves the usual share too little room for a definition.
@@ -211,8 +280,7 @@ void DictionaryPanel::place(const QRect &selection)
                    size.height() * metrics::lookup::shortHeightPercent / 100);
     }
     if (editing) {
-        const auto keyboardBounds =
-                parentWidget()->window()->property("reader_keyboard_bounds").toRect();
+        const auto keyboardBounds = platform::keyboardBounds(platform::readerRoot(parentWidget()));
         if (!keyboardBounds.isEmpty()) {
             const int keyboardTop =
                     parentWidget()->mapFrom(parentWidget()->window(), keyboardBounds.topLeft()).y();
@@ -221,9 +289,8 @@ void DictionaryPanel::place(const QRect &selection)
     }
     // The sheet takes the half without the word and meets the page with its rule.
     lower = !editing && selection.center().y() < size.height() / 2;
-    setEdges(lower ? Qt::TopEdge : Qt::BottomEdge);
+    useSheet(lower ? Qt::TopEdge : Qt::BottomEdge);
     // At the top, the sheet starts below a camera band.
-    const int safeTop = lower ? 0 : parentWidget()->property("reader_safe_top").toInt();
     setGeometry(0, lower ? size.height() - h : safeTop, size.width(), h);
     arrange();
 }
@@ -257,31 +324,45 @@ QString DictionaryPanel::formatDefinition(const QString &html)
 
 void DictionaryPanel::open(const QString &word, const DictionaryResult &result,
                            const QRect &selection, bool canGoBack, int definitionPage,
-                           QPair<int, int> definitionWord)
+                           QPair<int, int> definitionWord, const QRect &readingArea, bool vertical)
 {
     finishEditing(false);
+    this->selection = selection;
+    this->readingArea = readingArea;
+    this->vertical = vertical;
     this->canGoBack = canGoBack;
     setAccessibleName(strings::get("dictionary_panel.definition_for").arg(word));
     this->word = word.simplified();
     // The word appears as it does in the book. A word the book face cannot draw
     // in full uses the interface sans, so fallback glyphs never mix in one word.
-    const QFont book = bookFont(chrome::titleText);
+    QFont book = bookFont(chrome::titleText);
+    if (keyboardFactory && !bookFamily.isEmpty() && ui::registerEditorFont(book, this->word))
+        book = ui::renewedFont(book);
     // QRawFont checks this face alone; QFontMetrics also counts fallback fonts.
     const auto bookRaw = QRawFont::fromFont(book);
-    bool covered = !bookFamily.isEmpty();
+    bool covered = !bookFamily.isEmpty() && bookRaw.familyName() == book.family();
     for (const auto character : this->word.toUcs4())
         if (covered && !bookRaw.supportsCharacter(character))
             covered = false;
     headwordFont = covered ? book : ui::interfaceFont(chrome::titleText);
-    ui::readerStyle(headword,
-                    (covered ? QString("font-family:'%1';font-weight:400;font-style:normal;")
-                                       .arg(bookFamily)
-                             : QString())
-                            + ui::styles::font(chrome::titleText) + "background:transparent;");
+    if (keyboardFactory && !covered)
+        ui::registerEditorFont(headwordFont);
+    headwordFont = ui::renewedFont(headwordFont);
+    headword->setFont(headwordFont);
     query->setFont(headwordFont);
-    ui::readerStyle(query,
-                    headword->property("reader_style").toString()
-                            + "border:none;padding:0;background:palette(window);");
+    const auto typography = ui::looks::font(chrome::titleText)
+                                    .typeface(ui::Face::Named, headwordFont.family())
+                                    .strong(false)
+                                    .slanted(false);
+    ui::setTreeLook(headword, ui::Look(typography).transparent());
+    ui::setTreeLook(query, ui::Look(typography).unedged().padded(0).filled(ui::Tone::Paper));
+    const auto characters = this->word.toUcs4();
+    const QFontMetrics nativeMetrics(headwordFont);
+    // Keep the private fallback for scripts the host's editor font cannot draw.
+    static_cast<LookupWordLabel *>(headword)->useEditorRendering(
+            keyboardFactory
+            && std::all_of(characters.cbegin(), characters.cend(),
+                           [&](uint character) { return nativeMetrics.inFontUcs4(character); }));
     const auto dictionaryName = result.dictionary.isEmpty()
             ? strings::get("dictionary_panel.dictionary_unavailable")
             : result.dictionary;
@@ -305,29 +386,37 @@ void DictionaryPanel::open(const QString &word, const DictionaryResult &result,
                                       : strings::get("dictionary_panel.try_another_word"))
                           .toHtmlEscaped()
                 + "</p>";
-    const bool downloaded = result.dictionaryId.startsWith("downloaded:");
+    const bool downloaded = dictionaryIds::has(result.dictionaryId, dictionaryIds::downloaded);
+    // The catalog uses a fixed gray for sense numbers, usage notes and examples.
+    if (downloaded)
+        html.replace(QStringLiteral("style=\"color:#666666\""),
+                     ui::darkTheme(this) ? QStringLiteral("style=\"color:#bbbbbb\"")
+                                         : QStringLiteral("style=\"color:#444444\""));
     sourceText = downloaded && !result.source.isEmpty()
-            ? strings::get("dictionary_panel.dictionary_sources")
-                      .arg(QTextDocumentFragment::fromHtml(result.source).toPlainText())
+            ? QTextDocumentFragment::fromHtml(result.source).toPlainText()
             : QString();
-    if (!downloaded && !result.source.isEmpty())
-        html += QString("<hr><p style=\"font-family:'%1';font-size:%2px;color:%3;\">%4</p><p style=\"%5\">%6</p>")
-                        .arg(ui::chromeFont().family())
+    if (!downloaded && !result.source.isEmpty()) {
+        const auto source = QTextDocumentFragment::fromHtml(result.source)
+                                    .toPlainText()
+                                    .trimmed()
+                                    .toHtmlEscaped()
+                                    .replace('\n', "<br>");
+        html += QString("<hr><p style=\"font-size:%1px;color:%2;\">%3</p>")
                         .arg(int(chrome::captionText))
-                        .arg(ui::noteColor(this).name())
-                        .arg(strings::get("dictionary_panel.source").toUpper().toHtmlEscaped(),
-                             note, result.source);
+                        .arg(attributionColor(this), source);
+    }
     definitionHtml = html;
     renderedHtml.clear();
+    retainedTextPosition = -1;
     text->setPage(0);
-    place(selection);
+    raise();
+    relayoutCard();
     if (definitionPage > 0) {
         text->setPage(definitionPage);
         refresh();
     }
     text->setWordSelection(definitionWord);
     show();
-    raise();
 }
 
 void DictionaryPanel::dismiss()
@@ -360,27 +449,18 @@ void DictionaryPanel::setBookFont(const QString &family)
         setDefinitionFont({}, definitionPercent);
 }
 
-QFont DictionaryPanel::definitionFont(const QString &family, int percent)
-{
-    QFont font = ui::interfaceFont(qMax(1, qRound(int(chrome::labelText) * percent / 100.0)));
-    if (!family.isEmpty())
-        font.setFamily(family);
-    return font;
-}
-
 void DictionaryPanel::setDefinitionFont(const QString &family, int percent)
 {
     definitionFamily = family;
     definitionPercent = percent;
-    text->setTextFont(definitionFont(family.isEmpty() ? bookFamily : family, percent));
-    text->setMinimumLineHeight(definitionLineHeight(percent, !family.isEmpty()));
+    setBodyFont(*text, bookFamily, family, percent);
     arrange();
 }
 
-int DictionaryPanel::definitionLineHeight(int percent, bool customFont)
+void DictionaryPanel::setDefinitionAlignment(Qt::Alignment alignment)
 {
-    const int height = 100 + qMax(0, percent - 100) / 2;
-    return customFont ? (height * 120 + 50) / 100 : (height > 100 ? height : 0);
+    text->setTextAlignment(alignment);
+    arrange();
 }
 
 void DictionaryPanel::openActions()
@@ -388,8 +468,25 @@ void DictionaryPanel::openActions()
     text->cancelWordHold();
     if (actionMenu)
         return;
+    if (dropdown->isVisible()) {
+        dropdown->hide();
+        refresh();
+    }
     QVector<ui::ActionMenuItem> items;
-    if (keyboardFactory)
+    if (saveAvailable) {
+        auto action = ui::actionItem(
+                strings::get(saved ? "dictionary_panel.remove_from_words"
+                                   : "dictionary_panel.save_to_words"),
+                "dictionaryMenuSave",
+                saved ? ui::ControlIcon::WordsSaved : ui::ControlIcon::WordsAdd, [this] {
+                    if (saveToggled)
+                        saveToggled(!saved);
+                });
+        action.description = saved ? strings::get("dictionary_panel.word_saved")
+                                   : strings::get("dictionary_panel.word_unsaved");
+        items.append(std::move(action));
+    }
+    if (keyboardFactory && !editWord->isVisible())
         items.append(ui::actionItem(strings::get("dictionary_panel.edit_lookup"),
                                     "dictionaryMenuEdit", ui::ControlIcon::EditHighlight,
                                     [this] { editQuery(); }));
@@ -398,17 +495,25 @@ void DictionaryPanel::openActions()
                                     if (searchRequested && !word.isEmpty())
                                         searchRequested(word);
                                 }));
-    if (saveAvailable)
-        items.append(ui::actionItem(strings::get(saved ? "dictionary_panel.remove_from_words"
-                                                       : "dictionary_panel.save_to_words"),
-                                    "dictionaryMenuSave",
-                                    saved ? ui::ControlIcon::WordsSaved : ui::ControlIcon::WordsAdd,
-                                    [this] {
-                                        if (saveToggled)
-                                            saveToggled(!saved);
-                                    }));
-    // The menu stays inside the sheet, so a tap on it is not a tap outside.
-    auto *menu = new ui::ActionMenu(this, {}, items);
+    if (!word.isEmpty() && webSearchRequested && webSearchAvailable && webSearchAvailable()) {
+        const auto term = QUrl::toPercentEncoding(word);
+        const auto addWebSearch = [&](const char *label, const char *name, ui::ControlIcon icon,
+                                      const char *address) {
+            const auto url = QUrl::fromEncoded(QByteArray(address) + term);
+            items.append(ui::actionItem(strings::get(label), name, icon,
+                                        [this, url] { webSearchRequested(url); }));
+        };
+        addWebSearch("dictionary_panel.search_web", "dictionaryMenuWeb", ui::ControlIcon::Globe,
+                     websearch::provider(webSearchProvider).queryUrl);
+        addWebSearch("dictionary_panel.search_wikipedia", "dictionaryMenuWikipedia",
+                     ui::ControlIcon::WikipediaSearch,
+                     "https://en.wikipedia.org/w/index.php?search=");
+    }
+    // Let short panels use the reader's height for the action rows.
+    const int menuHeight =
+            items.size() * chrome::menuActionHeight + 2 * metrics::notice::sideClearance + 4;
+    auto *scope = height() < menuHeight ? parentWidget() : this;
+    auto *menu = new ui::ActionMenu(scope, {}, items);
     actionMenu = menu;
     menu->setObjectName("dictionaryMenu");
     menu->dismissed = [this] {
@@ -419,7 +524,7 @@ void DictionaryPanel::openActions()
         }
     };
     menu->setDimmed(true);
-    menu->setGeometry(rect());
+    menu->setGeometry(scope->rect());
     menu->fitCard();
     menu->show();
     menu->raise();
@@ -462,7 +567,7 @@ void DictionaryPanel::hideEvent(QHideEvent *event)
     if (actionMenu)
         actionMenu->dismissed();
     finishEditing(false);
-    ui::Panel::hideEvent(event);
+    ReadingCard::hideEvent(event);
 }
 
 void DictionaryPanel::keyPressEvent(QKeyEvent *event)
@@ -490,14 +595,12 @@ void DictionaryPanel::editQuery()
     }
     dropdown->hide();
     editing = true;
-    if (prepareEditorFont)
-        prepareEditorFont(headwordFont);
-    query->setFont(ui::renewedFont(headwordFont));
+    query->setFont(headwordFont);
     query->setText(word);
-    place(selection);
+    relayoutCard();
     query->setFocus();
     keyboard->show();
-    place(selection);
+    relayoutCard();
 }
 
 void DictionaryPanel::finishEditing(bool restore)
@@ -509,7 +612,7 @@ void DictionaryPanel::finishEditing(bool restore)
     keyboard->hide();
     QGuiApplication::inputMethod()->hide();
     if (restore)
-        place(selection);
+        relayoutCard();
     else {
         query->hide();
         editHint->hide();
@@ -533,27 +636,38 @@ void DictionaryPanel::updateDefinition()
 {
     QString html = definitionHtml;
     if (!sourceText.isEmpty()) {
-        const auto font = ui::interfaceFont(chrome::descriptionText);
+        const auto font = ui::interfaceFont(chrome::captionText);
         const auto source =
                 ui::elideInterfaceText(sourceText, font, qMax(1, width() - 2 * chrome::inset));
         html += QString("<hr><p style=\"font-family:'%1';font-size:%2px;color:%3;\">%4</p>")
                         .arg(font.family().toHtmlEscaped())
-                        .arg(int(chrome::descriptionText))
-                        .arg(ui::noteColor(this).name(), source.toHtmlEscaped());
+                        .arg(font.pixelSize())
+                        .arg(attributionColor(this), source.toHtmlEscaped());
     }
     if (html == renderedHtml)
         return;
+    const auto selection = renderedHtml.isEmpty() ? QPair<int, int>{} : text->wordSelection();
     renderedHtml = html;
     const int page = text->page();
     text->setHtml(html);
     text->setPage(page);
+    text->setWordSelection(selection);
 }
 
 void DictionaryPanel::arrange()
 {
-    // A narrow sheet keeps the word whole: edit, search and save share one menu.
-    const bool compact = !editing && isNarrowWidth(width(), ui::density());
-    const bool saving = !editing && saveAvailable && !compact;
+    // Keep room for the lookup word when the header has a size control.
+    const int cell = chrome::compactCellWidth;
+    const int left = cardBorder();
+    const int right = width() - cardBorder();
+    const bool card = showingCard();
+    const bool sizing = !editing && canResizeCard() && !readingArea.isEmpty();
+    const bool inlineEdit = sizing && bool(keyboardFactory);
+    const int resizeWidth = sizing ? cell : 0;
+    const bool narrow = isNarrowWidth(width(), ui::density());
+    const bool webActions = !readingArea.isEmpty() && webSearchAvailable && webSearchAvailable();
+    const bool compact = !editing && (sizing || narrow || webActions);
+    const bool saving = !card && !editing && saveAvailable && !compact;
     const bool goingBack = canGoBack && !editing;
     close->setAccessibleName(strings::get(editing ? "dictionary_panel.cancel_edit"
                                                   : "dictionary_panel.close_definition"));
@@ -561,21 +675,26 @@ void DictionaryPanel::arrange()
     const int top = rowTop(), bottom = contentBottom();
     // The word leads the row, like a printed entry. The dictionary sits beside close.
     // Compact action cells leave room for the word. Close keeps its usual width.
-    const int cell = chrome::compactCellWidth;
-    const int closeWidth = isNarrowWidth(width(), ui::density()) ? int(chrome::compactCellWidth)
-                                                                 : int(chrome::cellWidth);
+    const int closeWidth = sizing ? 0 : narrow ? cell : int(chrome::cellWidth);
     int selectorWidth = dictionary->sizeHint().width() - (int(chrome::cellWidth) - cell);
     const int actionCells = editing || compact ? 2 : saving ? 4 : 3;
     const int backWidth = goingBack ? cell : 0;
-    const int wordRoom =
-            width() - (actionCells - 1) * cell - closeWidth - backWidth - 2 * int(chrome::inset);
+    const int wordInset =
+            compact && narrow && !inlineEdit ? int(chrome::inset) / 2 : int(chrome::inset);
+    const int pencilSpace = inlineEdit ? ui::px(43) : 0;
+    const int wordRoom = right - left - (actionCells - 1) * cell - closeWidth - backWidth
+            - resizeWidth - 2 * wordInset - pencilSpace;
     const int wordWanted = qMin(ui::interfaceTextWidth(word, headwordFont), width() / 2);
     if (wordRoom - selectorWidth < wordWanted)
         selectorWidth =
                 qMin(selectorWidth, dictionary->widthForLabel(qMax(cell, wordRoom - wordWanted)));
-    const int selectorLeft = width() - closeWidth - selectorWidth;
+    const int selectorLeft = right - closeWidth - resizeWidth - selectorWidth;
     dictionary->setGeometry(selectorLeft, top, selectorWidth, chrome::actionHeight);
-    close->setGeometry(width() - closeWidth, top, closeWidth, chrome::actionHeight);
+    close->setGeometry(right - closeWidth, top, closeWidth, chrome::actionHeight);
+    close->setVisible(!sizing);
+    sizeButton->setGeometry(right - closeWidth - resizeWidth, top, resizeWidth,
+                            chrome::actionHeight);
+    sizeButton->setVisible(sizing);
     save->setGeometry(selectorLeft - cell, top, cell, chrome::actionHeight);
     actions->setGeometry(selectorLeft - cell, top, cell, chrome::actionHeight);
     const int editorLeft = selectorLeft - (saving ? 2 : 1) * cell;
@@ -583,12 +702,20 @@ void DictionaryPanel::arrange()
     edit->setGeometry(editLeft, top, cell, chrome::actionHeight);
     search->setGeometry(editorLeft, top, cell, chrome::actionHeight);
     submit->setGeometry(search->geometry());
-    query->setGeometry(0, top, qMax(1, editorLeft), chrome::actionHeight);
-    back->setGeometry(0, top, cell, chrome::actionHeight);
+    query->setGeometry(left, top, qMax(1, editorLeft - left), chrome::actionHeight);
+    back->setGeometry(left, top, cell, chrome::actionHeight);
     back->setVisible(goingBack);
-    const int wordWidth = qMax(1, editLeft - backWidth - 2 * chrome::inset);
-    headword->setGeometry(backWidth + chrome::inset, top, wordWidth, chrome::actionHeight);
-    headword->setText(ui::elideInterfaceText(word, headwordFont, wordWidth));
+    const int wordWidth = qMax(1, editLeft - left - backWidth - 2 * wordInset);
+    const int titleWidth = qMax(1, wordWidth - pencilSpace);
+    const int wordLeft = left + backWidth + wordInset;
+    const auto title = ui::elideInterfaceText(word, headwordFont, titleWidth);
+    headword->setGeometry(wordLeft, top, titleWidth, chrome::actionHeight);
+    headword->setText(title);
+    const int titleInk = qMin(titleWidth, ui::interfaceTextWidth(title, headwordFont));
+    editWord->setGeometry(left + backWidth, top, wordInset + titleInk + pencilSpace + chrome::inset,
+                          chrome::actionHeight);
+    editWord->setAccessibleDescription(word);
+    editWord->setVisible(inlineEdit);
     int textTop = top + chrome::actionHeight + metrics::control::border;
     if (editing) {
         const int hintWidth = qMax(1, width() - 2 * chrome::inset);
@@ -597,15 +724,16 @@ void DictionaryPanel::arrange()
         textTop = editHint->geometry().bottom() + 1 + chrome::textGap;
     }
     updateDefinition();
-    text->fitWithPager({ 0, textTop, width(), qMax(1, bottom - textTop) }, chrome::actionHeight);
-    pages->setGeometry(0, bottom - chrome::actionHeight, width(), chrome::actionHeight);
+    text->fitWithPager({ left, textTop, right - left, qMax(1, bottom - textTop) },
+                       chrome::actionHeight, resizeTextPosition);
+    pages->setGeometry(left, bottom - chrome::actionHeight, right - left, chrome::actionHeight);
     headword->setVisible(!editing);
-    edit->setVisible(!editing && !compact);
+    edit->setVisible(!card && !editing && !compact);
     actions->setVisible(compact);
     query->setVisible(editing);
     editHint->setVisible(editing);
     submit->setVisible(editing);
-    search->setVisible(!editing && !compact);
+    search->setVisible(!card && !editing && !compact);
     save->setVisible(saving);
     refresh();
     if (dropdown->isVisible())
@@ -616,8 +744,8 @@ void DictionaryPanel::paintEvent(QPaintEvent *event)
 {
     ui::Panel::paintEvent(event);
     QPainter painter(this);
-    painter.fillRect(0, rowTop() + chrome::actionHeight, width(), metrics::control::border,
-                     palette().color(QPalette::Mid));
+    painter.fillRect(cardBorder(), rowTop() + chrome::actionHeight, width() - 2 * cardBorder(),
+                     metrics::control::border, palette().color(QPalette::Mid));
 }
 
 void DictionaryPanel::redrawChoices(bool atCurrent)
@@ -640,7 +768,9 @@ void DictionaryPanel::redrawChoices(bool atCurrent)
     };
 
     QVector<Page> pages(1);
-    const int columns = width() >= ui::px(900) ? 2 : 1;
+    const int edge = cardBorder();
+    const int listWidth = width() - 2 * edge;
+    const int columns = listWidth >= ui::px(900) ? 2 : 1;
     const int rowHeight = metrics::lookup::choiceHeight;
     int used = 0, column = 0;
     QString previous;
@@ -691,7 +821,7 @@ void DictionaryPanel::redrawChoices(bool atCurrent)
             column = 0;
             auto *header = new ui::ListHeader(dropdown);
             header->setCaptions(caption);
-            header->setGeometry(0, y, width(), metrics::list::headerHeight);
+            header->setGeometry(0, y, listWidth, metrics::list::headerHeight);
             header->show();
             y += metrics::list::headerHeight;
             previous = caption;
@@ -702,7 +832,8 @@ void DictionaryPanel::redrawChoices(bool atCurrent)
         button->setCheckable(true);
         button->setChecked(option.id == currentId);
         button->setToolTip(option.name);
-        const int left = column * width() / columns, right = (column + 1) * width() / columns;
+        const int left = column * listWidth / columns;
+        const int right = (column + 1) * listWidth / columns;
         button->setGeometry(left, y, right - left, rowHeight);
         button->show();
         optionButtons.append(button);
@@ -719,10 +850,10 @@ void DictionaryPanel::redrawChoices(bool atCurrent)
     if (column)
         y += rowHeight;
     choicesPaging->setPage(optionsPage, pages.size(), {}, true);
-    choicesPaging->setGeometry(0, y, width(), chrome::actionHeight);
-    dropdown->setGeometry(0, rowTop() + chrome::actionHeight + metrics::control::border, width(),
-                          y + (pages.size() > 1 ? chrome::actionHeight : 0)
-                                  + metrics::control::border);
+    choicesPaging->setGeometry(0, y, listWidth, chrome::actionHeight);
+    dropdown->setGeometry(
+            edge, rowTop() + chrome::actionHeight + metrics::control::border, listWidth,
+            y + (pages.size() > 1 ? chrome::actionHeight : 0) + metrics::control::border);
     // The selector covers the definition without changing its pagination.
     dropdown->raise();
 }

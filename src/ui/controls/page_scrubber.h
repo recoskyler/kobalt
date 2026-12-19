@@ -1,5 +1,6 @@
 #pragma once
 #include "sliders.h"
+#include "page_thumbnail_cache.h"
 #include <QImage>
 #include <QPair>
 #include <QTimer>
@@ -37,6 +38,7 @@ public:
                             int bookPages, const QVector<int> &chapterPages,
                             const QString &printed = {});
     void setBookmarkedPages(const QVector<int> &pages);
+    const QVector<int> &markedPages() const { return bookmarkedPages; }
     void setCurrentPageBookmarked(bool marked);
     void setPreview(int page, QImage image, bool bookmarked = false);
     void cancel();
@@ -117,11 +119,7 @@ private:
     QImage preview;
     PageThumbnail *preceding, *following;
     int pendingPreview = -1;
-    // Retain the overlapping pages while a new strip is prepared. Side cards
-    // use the middle card's resolution so promotion does not enlarge a small image.
-    QImage prepared[3];
-    bool requested[3] = {};
-    bool preparedBookmarks[3] = {};
+    PageThumbnailCache thumbnails;
     int displayedPage = -1;
     bool ready = false;
     bool navigationPending = false;

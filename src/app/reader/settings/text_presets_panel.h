@@ -15,9 +15,12 @@ namespace kobalt::ui {
 class CellButton;
 class ListHeader;
 class PagerBar;
+struct ThemeColors;
 } // namespace kobalt::ui
 
 namespace kobalt::reader {
+QImage presetTileImage(const QImage &sample, QSize size, const ui::ThemeColors &colors);
+
 // What the Text panel and the All presets screen show of one preset.
 struct TextPresetView
 {
@@ -168,9 +171,8 @@ protected:
 private:
     friend class TextPresetGrid;
     void showPage(int page);
-    // Two tiles side by side, or one on a narrow screen such as a phone in
-    // portrait. Three rows either way.
     int columns() const;
+    int rows() const;
     int perPage() const;
     // The page of the preset in force, or the current page without one.
     int selectedPage() const;

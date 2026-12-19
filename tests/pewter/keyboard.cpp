@@ -1,6 +1,17 @@
-#include "platforms/kobo/common/native_keyboard.h"
+#include "hosts/kobo/common/native_keyboard.h"
+#ifndef Q_MOC_RUN
+#  include "platform/api/keyboard_state.h"
+#  include "hosts/kobo/common/library_session.h"
+#  include "hosts/kobo/common/reader_host_services.h"
+#  include "hosts/standalone/start_screen.h"
+#  include "hosts/standalone/canvas.h"
+#  include "app/library/library_view.h"
+#endif
+#include <QPushButton>
+#include <QTemporaryDir>
 #include <QApplication>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QTextEdit>
 #include <QMetaType>
 #include <QVariant>
@@ -120,9 +131,11 @@ int main(int argc, char **argv)
     auto *frame = host.findChild<KeyboardFrame *>("searchKeyboard");
     require(frame && frame->isVisible(), "native frame is missing");
     require(frame->geometry() == QRect(0, 560, 600, 240), "keyboard placement");
-    require(host.property("reader_keyboard_bounds").toRect() == frame->geometry(),
-            "keyboard bounds");
-    require(host.property("reader_keyboard_editor_bounds").toRect().isEmpty(),
+    require(kobalt::platform::ownsKeyboardBounds(&host, frame)
+                    && kobalt::platform::nativeKeyboardEditor(&editor),
+            "Native keyboard did not claim the frame and editor");
+    require(kobalt::platform::keyboardBounds(&host) == frame->geometry(), "keyboard bounds");
+    require(kobalt::platform::keyboardEditorBounds(&host).isEmpty(),
             "native keyboard inherited custom refresh bounds");
     auto *controller = frame->findChild<SearchKeyboardController *>();
     require(controller && controller->receiver, "receiver was not attached");
@@ -137,7 +150,10 @@ int main(int argc, char **argv)
     emit controller->commitRequested();
     emit controller->returnPressed();
     require(submitted == 1, "duplicate submission");
-    require(host.property("reader_keyboard_bounds").toRect().isEmpty(), "hidden bounds remained");
+    require(!kobalt::platform::ownsKeyboardBounds(&host, frame)
+                    && !kobalt::platform::nativeKeyboardEditor(&editor),
+            "Dismissal left the native frame or editor active");
+    require(kobalt::platform::keyboardBounds(&host).isEmpty(), "hidden bounds remained");
     require(keyboard.show(), "keyboard did not reopen");
     emit controller->languageChanged(Symbols);
     QCoreApplication::processEvents();
@@ -158,7 +174,7 @@ int main(int argc, char **argv)
         kobalt::NativeKeyboard temporary(&host, &editor);
         require(temporary.show(), "temporary keyboard did not open");
     }
-    require(host.property("reader_keyboard_bounds").toRect().isEmpty(),
+    require(kobalt::platform::keyboardBounds(&host).isEmpty(),
             "destroyed keyboard bounds remained");
     auto *nested = new QWidget(&host);
     auto *nestedEditor = new QLineEdit(nested);
@@ -166,8 +182,7 @@ int main(int argc, char **argv)
     nested->show();
     require(nestedKeyboard->show(), "nested keyboard did not open");
     delete nested;
-    require(host.property("reader_keyboard_bounds").toRect().isEmpty(),
-            "host destruction retained bounds");
+    require(kobalt::platform::keyboardBounds(&host).isEmpty(), "host destruction retained bounds");
     {
         // A note uses Nickel's receiver for a text box of several lines.
         QTextEdit text(&host);
@@ -183,7 +198,56 @@ int main(int argc, char **argv)
         require(textController, "text box receiver was not attached");
         require(textController->receiver->property("text").toBool(),
                 "text box used the single-line receiver");
+        // Waking shows the keyboard with its parent, without a new focus event.
+        const QRect bounds = kobalt::platform::keyboardBounds(&host);
+        require(!bounds.isEmpty(), "text box did not reserve keyboard space");
+        host.hide();
+        require(kobalt::platform::keyboardBounds(&host).isEmpty(), "hidden frame kept bounds");
+        host.show();
+        require(kobalt::platform::keyboardBounds(&host) == bounds
+                        && kobalt::platform::nativeKeyboardEditor(&text),
+                "waking did not restore the note keyboard bounds");
         textKeyboard.hide();
+        host.hide();
+        host.show();
+        require(kobalt::platform::keyboardBounds(&host).isEmpty(),
+                "waking reopened a dismissed keyboard");
+    }
+    {
+        QTemporaryDir directory;
+        require(directory.isValid(), "temporary Library profile");
+        kobalt::storage::Paths paths;
+        paths.directory = directory.path();
+        kobalt::nickel::LibrarySession session(paths, {}, {}, kobalt::nickel::readerHostServices,
+                                               directory.path());
+        auto *start = session.findChild<kobalt::standalone::StartScreen *>();
+        auto *view = start->library();
+        auto *query = view->findChild<QLineEdit *>("librarySearchQuery");
+        session.show();
+        session.activateWindow();
+        QCoreApplication::processEvents();
+        view->findChild<QPushButton *>("librarySearch")->click();
+        auto *frame = start->libraryCanvas()->findChild<KeyboardFrame *>(
+                "searchKeyboard", Qt::FindDirectChildrenOnly);
+        require(frame && frame->isVisible(), "Library keyboard must be on the canvas");
+        auto *controller = frame->findChild<SearchKeyboardController *>();
+        require(query && controller && controller->receiver
+                        && controller->receiver->parent() == query,
+                "Library keyboard must type into the embedded search field");
+        query->setText("book");
+        emit controller->commitRequested();
+        require(!frame->isVisible(), "submitting the Library query must hide the keyboard");
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(query, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(5, 5), QPointF(5, 5),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(query, &release);
+        QCoreApplication::processEvents();
+        require(frame->isVisible(), "tapping the submitted query must reopen the keyboard");
+        view->findChild<QPushButton *>("librarySort")->click();
+        require(!frame->isVisible() && query->text() == "book",
+                "sort must preserve the query and hide the keyboard");
     }
     std::puts("PASS: native keyboard construction, ownership, submission, language, text box and "
               "cleanup");

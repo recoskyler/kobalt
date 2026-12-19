@@ -1,4 +1,5 @@
 #include "library_store.h"
+#include "support/qt_compat.h"
 #include "book_metadata.h"
 #include "support/diagnostics.h"
 #include "support/main_thread.h"
@@ -33,8 +34,10 @@ Store::Store(QString directory, std::shared_ptr<Source> source, QObject *parent)
         if (removedFolders.contains(folder))
             return;
         for (const auto &key : removed) {
-            if (!editedBooks.contains(key))
+            if (!editedBooks.contains(key)) {
+                dirtyBooks.insert(key, ++revision);
                 retireCover(data.removeBook(key));
+            }
         }
         if (!removed.isEmpty())
             touch();
@@ -44,7 +47,7 @@ Store::Store(QString directory, std::shared_ptr<Source> source, QObject *parent)
         const auto known = data.books.constFind(book.key);
         if (editedBooks.contains(book.key) || removedFolders.contains(book.folder)) {
             if (!book.cover.isEmpty()) {
-                obsoleteCovers.insert(book.cover);
+                retireCover(book.cover);
                 saving.start();
             }
             return;
@@ -61,7 +64,7 @@ Store::Store(QString directory, std::shared_ptr<Source> source, QObject *parent)
             book.added = now();
         data.books.insert(book.key, book);
         readCount += !book.hidden;
-        touch();
+        touchBook(book.key);
     };
     scanner.finished = [this] {
         if (std::exchange(rescan, false))
@@ -77,8 +80,7 @@ Store::~Store()
     changed = {};
     scanner.finished = {};
     scanner.finish();
-    if (saving.isActive())
-        queueSave();
+    queueSave();
     if (!writer.idle())
         writer.flush();
 }
@@ -110,6 +112,7 @@ void Store::scan()
     for (auto it = data.books.begin(); it != data.books.end();) {
         if (it->folder.isEmpty() && !QFileInfo(it->key).isFile()) {
             retireCover(it->cover);
+            dirtyBooks.insert(it.key(), ++revision);
             it = data.books.erase(it);
             removed = true;
         } else {
@@ -129,9 +132,16 @@ void Store::scan()
 
 void Store::addFolder(const Folder &folder)
 {
-    if (!ready)
+    addFolders({ folder });
+}
+
+void Store::addFolders(const QVector<Folder> &folders)
+{
+    if (!ready || folders.isEmpty())
         return;
-    data.addFolder(folder);
+    for (const auto &folder : folders)
+        data.addFolder(folder);
+    folderRevision = ++revision;
     touch();
     scan();
 }
@@ -142,8 +152,12 @@ void Store::removeFolder(const QString &key)
         return;
     if (scanning())
         removedFolders.insert(key);
-    for (const auto &cover : data.removeFolder(key))
+    QStringList removed;
+    for (const auto &cover : data.removeFolder(key, &removed))
         retireCover(cover);
+    folderRevision = ++revision;
+    for (const auto &book : removed)
+        dirtyBooks.insert(book, revision);
     touch();
 }
 
@@ -174,13 +188,20 @@ bool Store::addBook(const QString &path)
     book.hidden = false;
     if (!known)
         book.added = now();
-    QDir().mkpath(coverDirectory);
     if (scanning())
         editedBooks.insert(key);
     retireCover(book.cover);
-    book.cover = saveCover(coverDirectory, metadata.cover);
+    {
+        // Save the thumbnail for the Library entry when a host adds a book.
+        mainthread::AllowBlocking allow("library opening");
+        mainthread::BlockingOperation write("library-add-cover");
+        QDir().mkpath(coverDirectory);
+        book.cover = saveCover(coverDirectory, metadata.cover);
+    }
     data.books.insert(key, book);
-    touch();
+    if (coverAdded && !book.cover.isEmpty())
+        coverAdded(book, metadata.cover);
+    touchBook(key);
     return true;
 }
 
@@ -191,7 +212,7 @@ void Store::removeBook(const QString &key)
     if (scanning())
         editedBooks.insert(key);
     retireCover(data.removeBook(key));
-    touch();
+    touchBook(key);
 }
 
 void Store::setMark(const QString &key, Book::Mark mark)
@@ -205,7 +226,7 @@ void Store::setMark(const QString &key, Book::Mark mark)
         book.finished = false;
         book.opened = 0;
     }
-    touch();
+    touchBook(key);
 }
 
 void Store::setOpened(const QString &key)
@@ -216,7 +237,7 @@ void Store::setOpened(const QString &key)
     book.opened = now();
     book.mark = Book::Mark::None;
     book.finished = false;
-    touch();
+    touchBook(key);
 }
 
 void Store::setProgress(const QString &key, int percent, bool finished)
@@ -226,13 +247,21 @@ void Store::setProgress(const QString &key, int percent, bool finished)
     auto &book = data.books[key];
     book.percent = qBound(0, percent, 100);
     book.finished = finished;
-    touch();
+    touchBook(key);
 }
 
 void Store::setSettings(const Settings &settings)
 {
     data.settings = settings;
+    settingsRevision = ++revision;
     touch();
+}
+
+void Store::finishScan()
+{
+    // A queued rescan would start a new scan once this one ends.
+    rescan = false;
+    scanner.finish();
 }
 
 void Store::save()
@@ -247,38 +276,76 @@ void Store::save()
 void Store::retireCover(const QString &name)
 {
     if (!name.isEmpty() && QFileInfo(name).fileName() == name)
-        obsoleteCovers.insert(name);
+        obsoleteCovers.insert(name, ++revision);
 }
 
 void Store::queueSave()
 {
     if (!ready)
         return;
+    const auto persisted = savedRevision.load();
+    CatalogueChanges changes;
+    for (auto it = dirtyBooks.begin(); it != dirtyBooks.end();) {
+        if (it.value() <= persisted) {
+            it = dirtyBooks.erase(it);
+            continue;
+        }
+        const auto book = data.books.constFind(it.key());
+        if (book == data.books.constEnd())
+            changes.removedBooks.append(it.key());
+        else
+            changes.books.insert(it.key(), *book);
+        ++it;
+    }
+    changes.foldersChanged = folderRevision > persisted;
+    changes.settingsChanged = settingsRevision > persisted;
+    if (changes.foldersChanged)
+        changes.folders = data.folders;
+    if (changes.settingsChanged)
+        changes.settings = data.settings;
+    if (persisted == revision && obsoleteCovers.isEmpty())
+        return;
+    // Cover retirement alone needs to check references across the catalogue.
+    const auto books = obsoleteCovers.isEmpty() ? QMap<QString, Book>() : data.books;
     const bool queued =
-            writer.tryPost([guard = QPointer<Store>(this), directory = directory, index = data,
+            writer.tryPost([this, directory = directory, changes = std::move(changes),
+                            version = revision, guard = QPointer<Store>(this), books,
                             covers = obsoleteCovers, coverDirectory = coverDirectory]() mutable {
-                const bool ok = index.saveDatabase(directory);
-                if (!ok)
+                const bool ok = savedRevision.load() >= version || changes.saveDatabase(directory);
+                if (ok)
+                    savedRevision.store(version);
+                else
                     diagnostic("library-save-failed", {}, kobalt::DiagnosticSeverity::Error);
                 if (ok && !covers.isEmpty()) {
-                    for (const auto &book : std::as_const(index.books))
-                        covers.remove(book.cover);
-                    QSet<QString> removed;
+                    auto unused = covers;
+                    for (const auto &book : books)
+                        unused.remove(book.cover);
                     mainthread::blocking("library-cover-cleanup");
-                    for (const auto &name : covers) {
-                        const QString path = coverDirectory + '/' + name;
-                        if (QFile::remove(path) || !QFile::exists(path))
-                            removed.insert(name);
+                    for (auto it = unused.constBegin(); it != unused.constEnd(); ++it) {
+                        const QString path = coverDirectory + '/' + it.key();
+                        if (!QFile::remove(path) && QFile::exists(path))
+                            covers.remove(it.key());
                     }
-                    QMetaObject::invokeMethod(guard.data(), [guard, removed] {
-                        if (guard)
-                            guard->obsoleteCovers.subtract(removed);
+                    // A shared cover comes up for cleanup again when another book drops it.
+                    qt::invoke(guard.data(), [guard, covers] {
+                        if (!guard)
+                            return;
+                        for (auto it = covers.constBegin(); it != covers.constEnd(); ++it) {
+                            if (guard->obsoleteCovers.value(it.key()) == it.value())
+                                guard->obsoleteCovers.remove(it.key());
+                        }
                     });
                 }
                 return ok;
             });
     if (!queued)
         diagnostic("library-save-failed", {}, kobalt::DiagnosticSeverity::Error);
+}
+
+void Store::touchBook(const QString &key)
+{
+    dirtyBooks.insert(key, ++revision);
+    touch();
 }
 
 void Store::touch()

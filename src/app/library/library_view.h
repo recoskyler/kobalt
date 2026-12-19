@@ -4,7 +4,6 @@
 #include "platform/api/keyboard_controller.h"
 #include "platform/api/reader_update.h"
 #include <functional>
-#include <optional>
 
 class QLineEdit;
 class QPushButton;
@@ -44,6 +43,11 @@ public:
     // once a second, which keeps e-paper refreshes down.
     void refresh();
     void setScanning(bool scanning, int found);
+    void cacheCover(const Book &book, const QImage &image);
+    QImage cachedCover(const QString &key, bool readFile = false) const;
+
+    bool isScanning() const { return scanning; }
+
     void setDark(bool dark);
     void setKeyboardFactory(KeyboardFactory factory);
     void showNotice(const QString &title, const QString &message);
@@ -59,7 +63,11 @@ public:
     void setWordsDirectory(const QString &directory);
 
     // The host supplies the current settings when the reader returns to the Library.
-    void setReaderPreferences(const QJsonObject &preferences) { savedPreferences = preferences; }
+    void setReaderPreferences(const QJsonObject &preferences)
+    {
+        savedPreferences = preferences;
+        preferencesRead = true;
+    }
 
     const QJsonObject &readerPreferences();
     // The Library book a saved word came from, found by its path first and
@@ -69,7 +77,7 @@ public:
     std::function<void(const QString &key, Book::Mark mark)> markBook;
     CheckForUpdate checkForUpdate;
     UpdateChannelPreference updatePreference;
-    std::function<void()> addFolder, openFile, rescan, exitApp;
+    std::function<void()> addFolder, openFile, rescan, exitApp, openPocketBookIntegration;
     std::function<void(const Settings &settings)> settingsChanged;
     // On Android a book opened on its own is Kobalt's copy, which removal
     // deletes. The confirmation says so.
@@ -102,7 +110,9 @@ private:
     AboutScreen *about = nullptr;
     std::unique_ptr<SavedWords> savedWords;
     QString savedWordsDirectory;
-    std::optional<QJsonObject> savedPreferences;
+    // Firmware 4's GCC 4.9 has no std::optional.
+    QJsonObject savedPreferences;
+    bool preferencesRead = false;
     bool moreSheetWords = false;
     WordList *wordList = nullptr;
     WordPage *wordPage = nullptr;
@@ -125,5 +135,6 @@ private:
     void closeOverlay();
     QWidget *buildEmpty();
     void setSearching(bool value);
+    void hideSearchKeyboard();
 };
 } // namespace kobalt::library

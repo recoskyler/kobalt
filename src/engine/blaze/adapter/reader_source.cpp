@@ -9,6 +9,7 @@
 #include "kobo_styles.h"
 #include "reader_render_callback.h"
 #include "reader_alignment.h"
+#include "reader_font_scale.h"
 #include "reader_beautifier.h"
 #include "reader_page_layout.h"
 #include "document_cache.h"
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <lvdocview.h>
 #include <lvrend.h>
+#include "../crengine/qimagescale/qimagescale_p.h"
 #include <QElapsedTimer>
 #include <QDir>
 #include <QWaitCondition>
@@ -173,6 +175,104 @@ private:
     }
 };
 
+// Decodes an image into the rows that the smooth draw path would scale it
+// to. The branches match LVImageScaledDrawCallback::OnEndDecode(): the row
+// scaler for a taller source, the rows as they are at the drawn size, and
+// qSmoothScaleImage() otherwise. A later draw that gets these rows at the
+// drawn size takes the path for an image that needs no scaling, so it draws
+// the same pixels.
+class ScaledCapture : public LVImageDecoderCallback
+{
+public:
+    ScaledCapture(int width, int height) : width(width), height(height) { }
+
+    void OnStartDecode(LVImageSource *image) override
+    {
+        sourceWidth = image->GetWidth();
+        sourceHeight = image->GetHeight();
+    }
+
+    void OnStartRasterDecode(LVImageSource *, int w, int h) override
+    {
+        sourceWidth = w;
+        sourceHeight = h;
+        if (h > height && height > 1 && w >= width)
+            rowScaler.reset(new CRe::SmoothRowScaler(w, h, width, height));
+    }
+
+    bool OnLineDecoded(LVImageSource *, int y, lUInt32 *__restrict data) override
+    {
+        if (rowScaler) {
+            rowScaler->addRow(y, data);
+            return true;
+        }
+        if (sourceWidth <= 0 || sourceHeight <= 0 || y < 0 || y >= sourceHeight)
+            return false;
+        if (rows.empty())
+            rows.resize(size_t(sourceWidth) * sourceHeight);
+        memcpy(rows.data() + size_t(y) * sourceWidth, data, size_t(sourceWidth) * 4);
+        return true;
+    }
+
+    void OnEndDecode(LVImageSource *, bool errors) override { failedDecode = errors; }
+
+    bool GetTargetSize(int &w, int &h) const override
+    {
+        w = width;
+        h = height;
+        return true;
+    }
+
+    bool GetRasterTargetSize(int &w, int &h) const override { return GetTargetSize(w, h); }
+
+    bool failed() const { return failedDecode; }
+
+    // The rows at the drawn size, or nothing when the decode failed.
+    ResourceCache::DecodedPixels take()
+    {
+        if (failedDecode)
+            return {};
+        const size_t count = size_t(width) * height;
+        if (rowScaler) {
+            const auto *result = rowScaler->result();
+            return result ? std::make_shared<const std::vector<quint32>>(result, result + count)
+                          : ResourceCache::DecodedPixels();
+        }
+        if (rows.empty())
+            return {};
+        if (sourceWidth == width && sourceHeight == height)
+            return std::make_shared<const std::vector<quint32>>(std::move(rows));
+        std::unique_ptr<lUInt8, decltype(&free)> scaled(
+                CRe::qSmoothScaleImage(reinterpret_cast<const lUInt8 *>(rows.data()), sourceWidth,
+                                       sourceHeight, false, width, height),
+                &free);
+        if (!scaled)
+            return {};
+        const auto *first = reinterpret_cast<const quint32 *>(scaled.get());
+        return std::make_shared<const std::vector<quint32>>(first, first + count);
+    }
+
+private:
+    int width, height;
+    int sourceWidth = 0, sourceHeight = 0;
+    bool failedDecode = true;
+    std::unique_ptr<CRe::SmoothRowScaler> rowScaler;
+    std::vector<quint32> rows;
+};
+
+// Decoded images may take a quarter of the memory that the device can spare
+// above the reserve of a whole-book build, their own bytes counted as spare.
+qint64 decodedMemoryLimit(const ResourceCache &resources)
+{
+    const auto memory = currentMemorySample();
+    const auto reserve = wholeBookMemoryBudget(memory.totalKib, memory.availableKib);
+    // A desktop without /proc/meminfo keeps a fixed amount.
+    if (reserve.minAvailableKib < 0 || memory.availableKib < 0)
+        return 24 * 1024 * 1024;
+    const qint64 spareBytes = (memory.availableKib - reserve.minAvailableKib) * 1024;
+    return qMax(qint64(0), (resources.decodedBytes() + spareBytes) / 4);
+}
+
 class DeferredImage : public LVImageSource
 {
 public:
@@ -200,6 +300,15 @@ public:
         // the pixels, so images on unread pages remain deferred.
         if (!callback)
             return true;
+        // A draw that scales smoothly to a known size can use the pixels of
+        // an earlier draw at that size, also before the bytes load again.
+        int width = 0, height = 0;
+        const bool cacheable = resources->keepsDecodedImages() && !resources->keptPixelsPaused()
+                && callback->GetRasterTargetSize(width, height) && width > 0 && height > 0;
+        if (cacheable) {
+            if (auto pixels = resources->decodedImage(name, QSize(width, height)))
+                return replay(*pixels, width, height, callback);
+        }
         if (resources->imageReady(name)) {
             const auto length = resources->size(name);
             if (length < 0)
@@ -210,19 +319,67 @@ public:
                 || image->GetHeight() != size.height())
                 return LVCreateDummyImageSource(node, size.width(), size.height())
                         ->Decode(callback);
+            if (cacheable) {
+                ResourceCache::DecodedPixels pixels;
+                bool failed = false;
+                {
+                    // The capture's buffers go before the replay makes its own.
+                    ScaledCapture capture(width, height);
+                    const bool decoded = image->Decode(&capture);
+                    pixels = decoded ? capture.take() : ResourceCache::DecodedPixels();
+                    failed = !decoded || capture.failed();
+                }
+                if (pixels) {
+                    resources->setDecodedMemoryLimit(decodedMemoryLimit(*resources));
+                    resources->keepDecodedImage(name, QSize(width, height), pixels,
+                                                imageSpineItem(node));
+                    return replay(*pixels, width, height, callback);
+                }
+                // A draw of an image that failed to decode shows nothing.
+                // Decoding it again would show nothing either.
+                if (failed)
+                    return false;
+            }
             return image->Decode(callback);
         }
-        // A neutral rectangle keeps the final image's dimensions. One row is
-        // enough here; the scaler may still allocate its own bitmap.
-        std::vector<lUInt32> row(size.width(), 0x00eeeeee);
-        callback->OnStartDecode(this);
-        for (int y = 0; y < size.height(); ++y)
+        // A neutral rectangle stands in for the image. A flat colour is the
+        // same at every size, so a painter that takes reduced rows gets them
+        // at the size it draws. Rows of the source size would make its
+        // scaler hold a bitmap as large as the decoded image.
+        width = height = 0;
+        if (!callback->GetRasterTargetSize(width, height) || width <= 0 || height <= 0
+            || width > size.width() || height > size.height()) {
+            width = size.width();
+            height = size.height();
+        }
+        std::vector<lUInt32> row(width, 0x00eeeeee);
+        callback->OnStartRasterDecode(this, width, height);
+        for (int y = 0; y < height; ++y)
             callback->OnLineDecoded(this, y, row.data());
         callback->OnEndDecode(this, false);
         return true;
     }
 
 private:
+    // Hands the callback rows at the drawn size, as a decoder that scaled
+    // while decoding would.
+    bool replay(const std::vector<quint32> &pixels, int width, int height,
+                LVImageDecoderCallback *callback)
+    {
+        callback->OnStartRasterDecode(this, width, height);
+        std::vector<lUInt32> row(width);
+        for (int y = 0; y < height; ++y) {
+            // The callback may change the row it gets.
+            memcpy(row.data(), pixels.data() + size_t(y) * width, size_t(width) * 4);
+            if (!callback->OnLineDecoded(this, y, row.data())) {
+                callback->OnEndDecode(this, true);
+                return false;
+            }
+        }
+        callback->OnEndDecode(this, false);
+        return true;
+    }
+
     std::shared_ptr<ResourceCache> resources;
     QString name;
     QSize size;
@@ -588,14 +745,25 @@ bool EngineDocument::rebindResources(const std::shared_ptr<ResourceCache> &resou
     // Previews retain ReaderSource as their parent. Do not change their access
     // underneath them, even if the main reader itself has already closed.
     if (!source_ || source_.use_count() != 1 || !source_->resources || source_->sizes != sizes
-        || !resources)
+        || !resources || !source_->resources->rebind(*resources))
         return false;
-    return source_->resources->rebind(*resources);
+    // A whole-book build that stopped when the last session closed may
+    // have counted as failed. With new access, try it again, as a cold
+    // opening would.
+    fullFailed_.clear();
+    fullMemoryLimited_ = false;
+    return true;
 }
 
 QString EngineDocument::resourceError() const
 {
     return source_ && source_->resources ? source_->resources->error() : QString();
+}
+
+bool EngineDocument::resourcesCancelled() const
+{
+    return opened_ && engine_ && source_ && source_->resources
+            && source_->resources->failure() == ResourceCache::Failure::Cancelled;
 }
 
 QJsonObject EngineDocument::resourceStats() const
@@ -606,6 +774,57 @@ QJsonObject EngineDocument::resourceStats() const
     result["fast_shaping"] = fastShaping();
     result["shaping_text_characters"] = shapingText_;
     return result;
+}
+
+int EngineDocument::rootFontPixels() const
+{
+    return normalizeBodyFontSize_ ? kobalt::rootFontPixels(pixels_, bodyFontSize_) : pixels_;
+}
+
+void EngineDocument::applyBodyFont()
+{
+    // The parsed-book property makes this cheap after the first measurement.
+    if (normalizeBodyFontSize_ && bodyFontSize_ <= 0)
+        measureBodyFont();
+    // Without a body size the book keeps its own sizes, fixed sizes included.
+    engine_->getDocument()->setKoblazeRelativeFontSizes(normalizeBodyFontSize_
+                                                        && bodyFontSize_ > 0);
+    engine_->setFontSize(rootFontPixels());
+}
+
+void EngineDocument::measureBodyFont()
+{
+    bodyFontSize_ = 0;
+    if (!normalizeBodyFontSize_)
+        return;
+    // The first document of the open book that finds a body size decides it
+    // for the chapters, the whole book and previews, so that they all lay out
+    // the body text at the same size. A short chapter that finds none leaves
+    // the choice to a later document.
+    auto *book = source_.get();
+    while (book && book->parent)
+        book = book->parent.get();
+    if (book && book->bodyFontSize > 0) {
+        bodyFontSize_ = book->bodyFontSize;
+        return;
+    }
+    auto *document = engine_->getDocument();
+    int measured = document->getProps()->getIntDef(bodyFontProperty, -1);
+    if (measured < 0) {
+        // Measure styles with relative font sizes. Nested em sizes then keep
+        // fractions of a pixel, the same as when the book is laid out.
+        document->setKoblazeRelativeFontSizes(true);
+        auto *stylesheet = document->getStyleSheet();
+        stylesheet->push();
+        document->getRootNode()->initNodeStyleRecursive(nullptr);
+        stylesheet->pop();
+        measured = bodyFontSize(document);
+        document->getProps()->setInt(bodyFontProperty, measured);
+        document->setCacheFileStale(true);
+    }
+    if (book && measured > 0)
+        book->bodyFontSize = measured;
+    bodyFontSize_ = qMax(0, measured);
 }
 
 bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size,
@@ -634,6 +853,7 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
         return fail(OpeningFailureKind::Io,
                     strings::key("error.the_reading_engine_could_not_open_this_epub"));
 #endif
+    opened_ = false;
     openingTimes_ = {};
     shapingText_ = 0;
     const auto shaping = qgetenv("KOBALT_FAST_SHAPING");
@@ -658,10 +878,13 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
     if (!initializeFonts())
         return fail(OpeningFailureKind::HostUnavailable,
                     strings::key("error.the_reading_font_is_unavailable"));
+    setUnpackedStorageLimit();
     if (source_ && source_ != source) {
         dropSideDocuments();
         fullFailed_.clear();
+        fullMemoryLimited_ = false;
         fullUncached_.clear();
+        cachedCopyKey_.clear();
     }
     configure(size, saved);
     layoutInterrupted_ = false;
@@ -675,10 +898,22 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
     // book, so a window does not use it.
     int firstSpineItem = saved.value("koblaze_first_spine_item").toInt(-1);
     int lastSpineItem = saved.value("koblaze_last_spine_item").toInt(firstSpineItem);
+    const qint64 markupBytes = uncompressedMarkupBytes(source->sizes);
+    const auto openMemory = currentMemorySample();
+    const auto openBudget = wholeBookMemoryBudget(openMemory.totalKib, openMemory.availableKib);
+    // A retry of a cold opening that already declined the whole book keeps
+    // that decision, so the fallback is still reported once it opens.
+    bool wholeBookDeclinedOnOpen = saved.value("koblaze_whole_book_declined").toBool();
+    const bool wholeBookAllowed =
+            !wholeBookDeclinedOnOpen && wholeBookFitsBudget(markupBytes, openBudget);
 #if __has_include(<koblaze.h>)
     // Experiment: KOBALT_CHAPTER_MODE=1 opens every book with the text of
     // the spine item of the saved position and its two neighbors only.
-    if (chapterMode() && !saved.contains("koblaze_first_spine_item") && !source->parent) {
+    // A book whose markup exceeds the device's whole-book memory budget also
+    // opens in chapter mode so it stays responsive and avoids OOM.
+    if ((chapterMode() || !wholeBookAllowed) && !saved.contains("koblaze_first_spine_item")
+        && !source->parent) {
+        wholeBookDeclinedOnOpen = !chapterMode() && !wholeBookAllowed;
         const int item = qMax(0, spineItemIndex(saved.value("position").toString()));
         slicePages_ = chapterSlicePages();
         firstSpineItem = slicePages_ > 0 ? item : qMax(0, item - 1);
@@ -694,6 +929,8 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
     windowFirst_ = firstSpineItem < 0 ? -1 : firstSpineItem;
     windowLast_ = firstSpineItem < 0 ? -1 : lastSpineItem;
     sliceFirst_ = sliceEnd_ = visiblePages_ = sliceForcedEnd_ = sliceExtra_ = 0;
+    sliceTop_ = sliceEndTop_ = -1;
+    sliceKeepsMargin_ = true;
     sliceHistory_.clear();
     const bool keyed =
             !cacheDirectory_.isEmpty() && !cacheFingerprint_.isEmpty() && firstSpineItem < 0;
@@ -755,8 +992,9 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
         // from the cache arrives rendered.
         openedFromCache_ = loaded && cache.enabled() && engine_->getDocument()->isRendered();
     }
-    const auto notes = loaded && firstSpineItem >= 0 && inpageFootnotes_ ? pageNoteLayout()
-                                                                         : PageNoteLayout::Chapters;
+    const auto notes = loaded && firstSpineItem >= 0 && inpageFootnotes_ && wholeBookAllowed
+            ? pageNoteLayout()
+            : PageNoteLayout::Chapters;
     if (notes == PageNoteLayout::Interrupted)
         return fail(OpeningFailureKind::Cancelled, strings::key("error.opening_interrupted"));
     if (notes == PageNoteLayout::WholeBook) {
@@ -783,6 +1021,8 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
         auto first = saved;
         first["koblaze_first_spine_item"] = 0;
         first["koblaze_last_spine_item"] = 0;
+        if (wholeBookDeclinedOnOpen)
+            first["koblaze_whole_book_declined"] = true;
         return openSource(source_, size, first, error, std::move(progress), result,
                           std::move(coverReady), {}, std::move(cacheReady));
     }
@@ -846,6 +1086,9 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
             markBeautifierContent(document);
         markChapterLeadingImages(engine_.get());
         markKoboLinkDecorations();
+        // Last, because its style pass would change the styles that the
+        // markers above read.
+        measureBodyFont();
         // Loading computed styles before the body markers existed, including in previews.
         engine_->getDocument()->forceReinitStyles();
     }
@@ -858,6 +1101,12 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
     // page before the chapter. Leave such pages out.
     engine_->getDocument()->setKoblazeDropEmptyPages(true);
 #endif
+#ifdef KOBLAZE_DROP_BLANK_PAGES
+    // CSS keeps a page that shows only a margin or padding. The book
+    // normalization rule leaves it out.
+    engine_->getDocument()->setKoblazeDropBlankPages(normalizeBlankPages_);
+#endif
+    applyBodyFont();
     applyStyleSheet();
     if (shapingOverride_ < 0) {
         // This optional parsed-cache property avoids walking text on a cache hit.
@@ -922,6 +1171,8 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
                 forward ? firstSpineItem : qMax(0, firstSpineItem - step);
         wider["koblaze_last_spine_item"] =
                 forward ? qMin(spineItemCount_ - 1, windowLast_ + step) : windowLast_;
+        if (wholeBookDeclinedOnOpen)
+            wider["koblaze_whole_book_declined"] = true;
         return openSource(source_, size, wider, error, {}, result, {}, {}, {}, widened + step);
     }
     if (!pages()) {
@@ -949,6 +1200,17 @@ bool EngineDocument::openSource(std::shared_ptr<ReaderSource> source, QSize size
         engine_.reset();
         return fail(OpeningFailureKind::InvalidContent,
                     strings::key("error.saved_reading_position_no_longer_exists"));
+    }
+    opened_ = true;
+    if (wholeBookDeclinedOnOpen) {
+        fullFailed_ = fullDocumentKey(settingsState());
+        fullMemoryLimited_ = true;
+        diagnostic("whole-book-failed",
+                   { { "step", "open" },
+                     { "reason", QStringLiteral("memory-limit") },
+                     { "spine_bytes", double(markupBytes) },
+                     { "max_spine_bytes", double(openBudget.maxSpineBytes) } },
+                   DiagnosticSeverity::Warning);
     }
     return true;
 }
@@ -1003,12 +1265,21 @@ bool EngineDocument::adoptLayout(EngineDocument &next, const std::function<bool(
     auto old = std::make_unique<EngineDocument>(fonts_);
     *old = std::move(*this);
     *this = std::move(next);
+    // The new layout kept the decoded images of the old one. Only now that
+    // it is shown does the old one let go, so a purge frees their memory.
+    if (old->source_ && old->source_->resources && source_
+        && old->source_->resources != source_->resources)
+        old->source_->resources->clearDecoded();
     retire(std::move(old));
     return true;
 }
 
 void EngineDocument::carryTextKnowledge(EngineDocument &next) const
 {
+    // A new layout of the book reads it through new resources. The images
+    // that this layout decoded are drawn the same way there.
+    if (source_ && next.source_ && source_->resources && next.source_->resources)
+        next.source_->resources->keepDecodedImages(*source_->resources);
     if (!source_ || !next.source_ || source_ == next.source_ || spineItemCount_ <= 0
         || next.spineItemCount_ != spineItemCount_)
         return;
@@ -1116,16 +1387,71 @@ bool EngineDocument::setChapterMode(bool fast, const appearance::Patch &patch, Q
             return true;
         if (!current || current()) {
             fullFailed_ = fullKey_;
+            fullMemoryLimited_ = false;
             diagnostic("whole-book-failed", { { "step", "adopt" } }, DiagnosticSeverity::Warning);
         }
         // A whole book can write its cache file as it goes: not in this turn.
         retire(std::move(full));
         return false;
     }
+    // Only the page size changes, and the whole book is shown.
+    bool resizeOnly =
+            fast && windowFirst_ < 0 && !source_->parent && size.isValid() && size != size_;
+    if (resizeOnly) {
+        const auto before = settingsState();
+        for (auto it = patch.fields().begin(); it != patch.fields().end() && resizeOnly; ++it)
+            resizeOnly = !before.contains(it.key()) || before.value(it.key()) == it.value();
+    }
+    // The whole book kept the layout of this page size: it stays on screen
+    // with that layout. No chapter is opened and nothing is built again.
+    // When the kept layout does not fit after all, for example after a
+    // change of the reading density, the chapter is shown as usual: a new
+    // layout of the whole book would hold up the reader.
+    if (resizeOnly && size == alternateViewport_) {
+        swapOnly_ = true;
+        const bool swapped = applyAppearance(patch, size, progress);
+        swapOnly_ = false;
+        if (swapped)
+            return true;
+    }
     // Opening a document repairs invalid saved settings. A live edit must
     // pass the same checks as an edit that keeps the current layout.
     if (!patch.fields().isEmpty() && !updateAppearance(patch, size, {}, AppearanceAction::Validate))
         return false;
+    if (!fast && !source_->parent) {
+        qint64 totalSpineBytes = 0;
+        for (const qint64 bytes : spineBytes())
+            totalSpineBytes += bytes;
+        WholeBookMemoryBudget budget;
+        if (!wholeBookFitsMemory(totalSpineBytes, source_->resources.get(), &budget)) {
+            diagnostic("whole-book-failed",
+                       { { "step", "switch" },
+                         { "reason", QStringLiteral("memory-limit") },
+                         { "spine_bytes", double(totalSpineBytes) },
+                         { "max_spine_bytes", double(budget.maxSpineBytes) } },
+                       DiagnosticSeverity::Warning);
+            if (windowFirst_ >= 0) {
+                // Apply the edit to the chapters, also a request for notes
+                // on their pages, which would otherwise ask for this switch
+                // again.
+                struct Declined
+                {
+                    bool &flag;
+
+                    ~Declined() { flag = false; }
+                } declined{ wholeBookDeclined_ };
+
+                wholeBookDeclined_ = true;
+                const bool updated = applyAppearance(patch, size, std::move(progress));
+                if (updated) {
+                    fullFailed_ = fullDocumentKey(settingsState());
+                    fullMemoryLimited_ = true;
+                }
+                return updated;
+            }
+            return false;
+        }
+    }
     auto saved = state();
     for (auto it = patch.fields().begin(); it != patch.fields().end(); ++it)
         saved[it.key()] = it.value();
@@ -1180,7 +1506,22 @@ bool EngineDocument::setChapterMode(bool fast, const appearance::Patch &patch, Q
             next.externalChapters_ = true;
         }
     }
-    return adoptLayout(next, current);
+    if (!adoptLayout(next, current))
+        return false;
+    if (resizeOnly && !retired_.empty()) {
+        // The whole book of the old page size is laid out for the new one
+        // in idle time. See prepareFullDocument().
+        resized_ = std::move(retired_.back());
+        retired_.pop_back();
+        resized_->cache_.clear();
+        if (resized_->source_ && resized_->source_->resources
+            && resized_->source_->resources != source_->resources)
+            resized_->source_->resources->clearDecoded();
+        resized_->spareImage_ = {};
+        resized_->damage_.clear();
+        resizedKey_ = fullDocumentKey(settingsState());
+    }
+    return true;
 #else
     Q_UNUSED(fast);
     Q_UNUSED(current);
@@ -1258,11 +1599,6 @@ int EngineDocument::adjacentSpineItem(int direction) const
     if (!hideNonlinearFragments_)
         return item;
     const auto &hidden = nonLinearSpineItems();
-    // Blaze lays out adjacent non-linear spine items as one non-linear flow.
-    // A direct jump into that flow keeps its adjacent pages available.
-    const int from = direction > 0 ? windowLast_ : windowFirst_;
-    if (engine_->getPageFlow(page()) > 0 && hidden.value(from) && hidden.value(item))
-        return item;
     while (item >= 0 && item < spineItemCount_ && hidden.value(item))
         item += direction;
     return item >= 0 && item < spineItemCount_ ? item : -1;
@@ -1310,6 +1646,20 @@ QPair<int, int> EngineDocument::neighbouringUnit(int item, int direction) const
     return direction > 0 ? unitFrom(item) : unitUntil(item);
 }
 
+// The turn into a unit opened ahead shows its place in the contents and in
+// the chapter graph. Idle time builds both indexes, with the lists of the
+// document on screen, so that the turn finds them.
+void EngineDocument::prepareChapterIndexes(const EngineDocument &shown,
+                                           const std::function<bool()> &current)
+{
+    setChapters(shown.contents_, shown.graph_);
+    externalChapters_ = shown.externalChapters_;
+    chapters();
+    if (current && !current())
+        return;
+    chapterGraph();
+}
+
 void EngineDocument::prepareNextItem(const std::function<bool()> &current)
 {
     if (slicePages_ <= 0 || windowFirst_ < 0)
@@ -1343,9 +1693,7 @@ void EngineDocument::prepareNextItem(const std::function<bool()> &current)
         // the glyphs it needs, and the pages of the contents entries.
         prepared->go(0);
         prepared->image(prepared->page());
-        prepared->setChapters(contents_, graph_);
-        prepared->externalChapters_ = externalChapters_;
-        prepared->chapters();
+        prepared->prepareChapterIndexes(*this, current);
     } catch (const KoblazeRenderCancelled &) {
         koblazeSetSpineWindow(-1, -1);
         ahead_.reset();
@@ -1386,6 +1734,7 @@ void EngineDocument::preparePreviousItem(const std::function<bool()> &current)
         previous->go(qMax(0, previous->pages() - 1));
         previous->image(previous->page());
         previous->sliceInterrupt_ = nullptr;
+        previous->prepareChapterIndexes(*this, current);
     } catch (const KoblazeRenderCancelled &) {
         koblazeSetSpineWindow(-1, -1);
         ahead_.reset();
@@ -1574,14 +1923,28 @@ struct EngineDocument::FullBuild
     QWaitCondition changed;
     State state = State::Parked;
     std::atomic_bool abandoned{ false };
+    std::atomic_bool memoryExceeded{ false };
+    WholeBookMemoryBudget memoryBudget;
+    qint64 startRssKib = -1;
+    QElapsedTimer memoryCheckTimer;
+    // A test's memory provider is asked at every check, not every 100 ms.
+    bool sampleEveryCheck = false;
     // "Still current" of the job that lets the build run. False parks it.
     std::function<bool()> current;
     std::unique_ptr<EngineDocument> document;
     QString key;
     QSize size;
+    // The build lays out a whole book that was shown before, for another
+    // page size.
+    bool resize = false;
     int parks = 0;
     QThread *thread = nullptr;
     QString failure;
+    std::unique_ptr<ResourceCache::GrowthPause> growthPause;
+
+    // Kobo's Qt 5.2 leaves a default QElapsedTimer uninitialized, and
+    // isValid() could then skip the first memory check.
+    FullBuild() { memoryCheckTimer.invalidate(); }
 
     ~FullBuild()
     {
@@ -1628,11 +1991,24 @@ struct EngineDocument::FullBuild
     // given up.
     bool wanted()
     {
+        if (abandoned.load(std::memory_order_relaxed))
+            return false;
+        // A build over its memory budget stops, but it still parks for other
+        // work where the engine can wait and cannot stop.
+        if (!memoryExceeded.load(std::memory_order_relaxed)
+            && (memoryBudget.minAvailableKib >= 0 || memoryBudget.maxGrowthKib >= 0)) {
+            if (!memoryCheckTimer.isValid() || memoryCheckTimer.elapsed() >= 100
+                || sampleEveryCheck) {
+                memoryCheckTimer.start();
+                if (wholeBookMemoryExceeded(memoryBudget, currentMemorySample(), startRssKib))
+                    memoryExceeded.store(true, std::memory_order_relaxed);
+            }
+        }
         QMutexLocker lock(&mutex);
         if (abandoned)
             return false;
         if (!current || current())
-            return true;
+            return !memoryExceeded.load(std::memory_order_relaxed);
         // What the engine keeps for the document in work, outside that
         // document: the stop check, the quote levels of the languages and
         // the cache of parsed books. A chapter that has the engine meanwhile
@@ -1678,7 +2054,7 @@ struct EngineDocument::FullBuild
         koblazeSetSpineWindow(-1, -1);
         koblazeSetPausePoint(&FullBuild::pausePoint, this);
         StopCheck::resume();
-        return !abandoned;
+        return !abandoned && !memoryExceeded.load(std::memory_order_relaxed);
     }
 
     void finish(std::unique_ptr<EngineDocument> result)
@@ -1791,15 +2167,6 @@ void EngineDocument::prepareFullDocumentTurn(const std::function<bool()> &curren
             damage.from = shown.cacheKey();
             damage.to = next.cacheKey();
         }
-        // The links of that page lay out the blocks that they point to.
-        // The turn then finds them laid out.
-        if (!stopped() && whole.go(target)) {
-            if (!stopped())
-                whole.pageLinks();
-            // Restore the reading position even when close interrupts preparation.
-            if (!whole.goTo(place))
-                return;
-        }
     }
     if (stopped())
         return;
@@ -1829,6 +2196,37 @@ bool EngineDocument::fullDocumentStarted() const
 #endif
 }
 
+bool EngineDocument::hasParsedCopy() const
+{
+    if (cacheDirectory_.isEmpty() || cacheFingerprint_.isEmpty())
+        return false;
+    // A parsed cache for another policy cannot supply this layout.
+    const QString name = documentCacheName(cacheFingerprint_);
+    const auto stem = name.size() > 25 ? name.left(12) + '-' + name.right(12) : name;
+    const auto checksum = documentCacheChecksum(
+            documentCachePolicy() + ":bionic-v3:" + bionic_.toUtf8(), domVersion_);
+    const QString pattern = stem + '.' + QStringLiteral("%1").arg(checksum, 8, 16, QChar('0'))
+            + QStringLiteral(".*.cr3");
+    return !QDir(cacheDirectory_).entryList({ pattern, pattern + ".keep" }, QDir::Files).isEmpty();
+}
+
+bool EngineDocument::wholeBookCached()
+{
+#if __has_include(<koblaze.h>) && defined(KOBLAZE_CANCEL_CHECK)
+    if (slicePages_ <= 0 || windowFirst_ < 0 || !source_ || source_->parent || !engine_)
+        return false;
+    // Each page asks. Look at the folder once per appearance.
+    const auto key = fullDocumentKey(settingsState());
+    if (key != cachedCopyKey_) {
+        cachedCopyKey_ = key;
+        cachedCopy_ = hasParsedCopy();
+    }
+    return cachedCopy_;
+#else
+    return false;
+#endif
+}
+
 Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<bool()> &current,
                                                          bool cachedOnly)
 {
@@ -1838,31 +2236,43 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
     const auto key = fullDocumentKey(settingsState());
     if (full_ && (key != fullKey_ || size_ != fullSize_))
         full_.reset();
+    // The key holds the page size: the kept whole book serves only the page
+    // size that followed it.
+    if (resized_ && key != resizedKey_)
+        resized_.reset();
     if (full_)
         return FullDocument::Ready;
-    if (key == fullFailed_ || (cachedOnly && key == fullUncached_))
+    if (key == fullFailed_ || (cachedOnly && key == fullUncached_ && !resized_))
         return FullDocument::None;
     if (current && !current())
         return FullDocument::Stopped;
-    if (cachedOnly) {
-        // A parsed cache for another policy cannot supply this layout.
-        const QString name = documentCacheName(cacheFingerprint_);
-        const auto stem = name.size() > 25 ? name.left(12) + '-' + name.right(12) : name;
-        const auto checksum = documentCacheChecksum(
-                documentCachePolicy() + ":bionic-v3:" + bionic_.toUtf8(), domVersion_);
-        const QString pattern = stem + '.' + QStringLiteral("%1").arg(checksum, 8, 16, QChar('0'))
-                + QStringLiteral(".*.cr3");
-        const auto files = cacheDirectory_.isEmpty() || cacheFingerprint_.isEmpty()
-                ? QStringList()
-                : QDir(cacheDirectory_).entryList({ pattern, pattern + ".keep" }, QDir::Files);
-        if (files.isEmpty()) {
-            fullUncached_ = key;
-            return FullDocument::None;
-        }
+    if (cachedOnly && !resized_ && !hasParsedCopy()) {
+        fullUncached_ = key;
+        return FullDocument::None;
     }
     if (building_ && (building_->key != key || building_->size != size_))
         building_.reset();
     if (!building_) {
+        // Every new build, also one for a changed appearance, checks first
+        // that the whole book fits in memory. A kept layout is checked
+        // while it is laid out again.
+        if (!resized_) {
+            qint64 totalSpineBytes = 0;
+            for (const qint64 bytes : spineBytes())
+                totalSpineBytes += bytes;
+            WholeBookMemoryBudget budget;
+            if (!wholeBookFitsMemory(totalSpineBytes, source_->resources.get(), &budget)) {
+                fullFailed_ = key;
+                fullMemoryLimited_ = true;
+                diagnostic("whole-book-failed",
+                           { { "step", "build" },
+                             { "reason", QStringLiteral("memory-limit") },
+                             { "spine_bytes", double(totalSpineBytes) },
+                             { "max_spine_bytes", double(budget.maxSpineBytes) } },
+                           DiagnosticSeverity::Warning);
+                return FullDocument::None;
+            }
+        }
         // The whole book needs the room of the documents that only chapter
         // mode uses.
         lookupUnit_ = {};
@@ -1876,25 +2286,42 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
         saved["koblaze_last_spine_item"] = -1;
         auto build = std::make_shared<FullBuild>();
         build->key = key;
+        {
+            const auto memory = currentMemorySample();
+            build->memoryBudget = wholeBookMemoryBudget(memory.totalKib, memory.availableKib);
+            build->startRssKib = memory.rssKib;
+            build->sampleEveryCheck = hasCustomMemorySampleProvider();
+        }
+        // The pages read meanwhile keep no new decoded images.
+        if (source_->resources)
+            build->growthPause.reset(new ResourceCache::GrowthPause(*source_->resources));
         // A new appearance tries again after a failed build.
         fullFailed_.clear();
+        fullMemoryLimited_ = false;
         progress->setBuildProgress(0);
         build->size = size_;
         // What the build reads is copied here: this document goes on with
         // other work between the runs of the build.
+        // The whole book of another page size is laid out again. It is
+        // not opened again, and it keeps its old layout as the alternate
+        // layout, so that a return to the old page size lays out nothing.
+        const bool resize = resized_ != nullptr;
+        build->resize = resize;
         auto next = std::make_shared<std::unique_ptr<EngineDocument>>(
-                std::make_unique<EngineDocument>(fonts_));
-        (*next)->slicePages_ = 0;
-        (*next)->userStyleSheet_ = userStyleSheet_;
-        (*next)->cacheDirectory_ = cacheDirectory_;
-        (*next)->cacheFingerprint_ = cacheFingerprint_;
-        (*next)->cachePolicy_ = cachePolicy_;
-        (*next)->cacheBytes_ = cacheBytes_;
+                resize ? std::move(resized_) : std::make_unique<EngineDocument>(fonts_));
+        if (!resize) {
+            (*next)->slicePages_ = 0;
+            (*next)->userStyleSheet_ = userStyleSheet_;
+            (*next)->cacheDirectory_ = cacheDirectory_;
+            (*next)->cacheFingerprint_ = cacheFingerprint_;
+            (*next)->cachePolicy_ = cachePolicy_;
+            (*next)->cacheBytes_ = cacheBytes_;
+        }
         const auto source = source_;
         const auto size = size_;
         auto *state = build.get();
         const auto bookProgress = progress;
-        build->thread = new BuildThread([state, next, source, saved, size, bookProgress] {
+        build->thread = new BuildThread([state, next, source, saved, size, bookProgress, resize] {
             {
                 // The first run of the build starts it.
                 QMutexLocker lock(&state->mutex);
@@ -1913,13 +2340,25 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
                     const StopCheck check(wanted);
                     const OpeningProgress progress = [bookProgress](OpeningStage stage,
                                                                     int percent) {
-                        bookProgress->setBuildProgress(openingProgressPercent(stage, percent) * 99
-                                                       / openingBarEngine);
+                        bookProgress->setBuildProgress(engineProgressPercent(stage, percent) * 99
+                                                       / 100);
                     };
-                    opened = source->resources
-                            ? document->openResources(source->resources->fresh(), source->sizes,
-                                                      size, saved, &error, progress)
-                            : document->open(source->bytes, size, saved, &error, progress);
+                    if (resize) {
+                        // The layout asks this check, as the layout of an
+                        // opening asks openInterrupt_: it parks the build
+                        // and stops one that was given up. The check of the
+                        // reader's jobs is set again when the document is
+                        // shown.
+                        document->interrupt_ = [state] { return !state->wanted(); };
+                        opened = document->applyAppearance(appearance::Patch(QJsonObject{}), size,
+                                                           progress);
+                        document->interrupt_ = nullptr;
+                    } else {
+                        opened = source->resources
+                                ? document->openResources(source->resources->fresh(), source->sizes,
+                                                          size, saved, &error, progress)
+                                : document->open(source->bytes, size, saved, &error, progress);
+                    }
                     if (opened && document->pages() > 0) {
                         bookProgress->setBuildProgress(99);
                         document->wordCounts(wanted);
@@ -1936,11 +2375,15 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
                 koblazeSetPausePoint(nullptr, nullptr);
                 document->openInterrupt_ = nullptr;
             }
-            const bool usable = opened && !state->abandoned && document->pages() > 0;
+            // The word counts and chapter starts stop early, without an
+            // error, when the memory check gives the build up.
+            const bool usable =
+                    opened && !state->abandoned && !state->memoryExceeded && document->pages() > 0;
             // Why a build that was not given up has no book, for the log.
             if (!usable && !state->abandoned)
-                state->failure = !opened ? (error.isEmpty() ? QStringLiteral("open") : error)
-                                         : QStringLiteral("no-pages");
+                state->failure = state->memoryExceeded ? QStringLiteral("memory-limit")
+                        : !opened ? (error.isEmpty() ? QStringLiteral("open") : error)
+                                  : QStringLiteral("no-pages");
             if (!usable) {
                 // A build that stopped half-way leaves no half book in the
                 // cache file: writing it would hold up the work that gave
@@ -1952,7 +2395,9 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
                 // meanwhile has marked the file dirty already.
                 if (document->engine_ && document->engine_->getDocument()) {
                     auto *book = document->engine_->getDocument();
-                    if (document->openedFromCache())
+                    // A whole book that was shown before keeps its file as
+                    // it is too.
+                    if (resize || document->openedFromCache())
                         book->setCacheFileStale(false);
                     else
                         book->invalidateCacheFile();
@@ -1980,9 +2425,27 @@ Engine::FullDocument EngineDocument::prepareFullDocument(const std::function<boo
     auto next = std::move(building_->document);
     const int parks = building_->parks;
     const auto failure = building_->failure;
+    const bool resize = building_->resize;
     building_.reset();
+    // The kept whole book could not be laid out again. The next idle moment
+    // builds the whole book from the start, unless memory ran short.
+    if (!next && resize && failure != QLatin1String("memory-limit"))
+        return FullDocument::Stopped;
+    // Decoded images that the reader kept give way: drop them and build once
+    // more at the next idle moment.
+    if (!next && failure == QLatin1String("memory-limit") && memoryRetried_ != key
+        && source_->resources && source_->resources->decodedBytes() > 0) {
+        memoryRetried_ = key;
+        const qint64 freed = source_->resources->purgeDecoded(-1);
+        diagnostic(
+                "whole-book-retry",
+                { { "reason", QStringLiteral("memory-limit") }, { "freed_bytes", double(freed) } },
+                DiagnosticSeverity::Activity);
+        return FullDocument::Stopped;
+    }
     if (!next) {
         fullFailed_ = key;
+        fullMemoryLimited_ = failure == QLatin1String("memory-limit");
         // The chapter path read this book, so a whole book that does not
         // open is a fault to look into.
         diagnostic("whole-book-failed", { { "step", "build" }, { "reason", failure } },
@@ -2090,6 +2553,7 @@ void EngineDocument::dropSideDocuments()
     lookupUnit_ = {};
     building_.reset();
     full_.reset();
+    resized_.reset();
     ahead_.reset();
     kept_.clear();
 }
@@ -2128,8 +2592,14 @@ bool EngineDocument::adoptAhead(int first, int last)
     full_ = std::move(old->full_);
     fullKey_ = std::move(old->fullKey_);
     fullFailed_ = std::move(old->fullFailed_);
+    fullMemoryLimited_ = old->fullMemoryLimited_;
+    memoryRetried_ = std::move(old->memoryRetried_);
     fullUncached_ = std::move(old->fullUncached_);
+    cachedCopyKey_ = std::move(old->cachedCopyKey_);
+    cachedCopy_ = old->cachedCopy_;
     fullSize_ = old->fullSize_;
+    resized_ = std::move(old->resized_);
+    resizedKey_ = std::move(old->resizedKey_);
     // Idle cleanup runs on the displayed document after a chapter turn.
     retired_ = std::move(old->retired_);
     kept_ = std::move(old->kept_);
@@ -2216,8 +2686,8 @@ bool EngineDocument::turnInWindow(int delta)
             bool moved = false;
             if (direction > 0) {
                 if (slices() && sliceEnd_ < spineItemText()) {
-                    sliceHistory_.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_ });
-                    moved = layoutSlice(sliceEnd_);
+                    sliceHistory_.append({ sliceFirst_, sliceForcedEnd_, sliceExtra_, sliceTop_ });
+                    moved = layoutSlice(sliceEnd_, 0, 0, sliceEndTop_);
                 } else
                     moved = showNextUnit();
             } else if (slices() && sliceFirst_ > 0) {
@@ -2226,7 +2696,7 @@ bool EngineDocument::turnInWindow(int delta)
                 const auto slice = sliceHistory_.isEmpty()
                         ? SliceStart{ qMax(0, sliceFirst_ - sliceSize()), sliceFirst_, 0 }
                         : sliceHistory_.takeLast();
-                moved = layoutSlice(slice.first, slice.forcedEnd, slice.extra);
+                moved = layoutSlice(slice.first, slice.forcedEnd, slice.extra, slice.top);
             } else
                 moved = showPreviousUnit();
             if (!moved) {
@@ -2286,6 +2756,9 @@ PagePreview EngineDocument::previewTurn(int direction,
         return {};
     auto preview = std::make_unique<EngineDocument>(fonts_);
     preview->slicePages_ = slicePages_;
+    preview->visitedUnits_ = visitedUnits_;
+    preview->visitedSource_ = visitedSource_;
+    preview->visitedBudget_ = visitedBudget_;
     preview->userStyleSheet_ = userStyleSheet_;
     preview->cacheDirectory_ = cacheDirectory_;
     preview->cacheFingerprint_ = cacheFingerprint_;

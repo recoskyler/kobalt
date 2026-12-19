@@ -6,9 +6,36 @@
 
 namespace blaze {
 
+int spacingPage(const LVRendPageList &pages, int previous, int y)
+{
+    const auto endsBeforeLine = [&](int i) {
+        const auto *page = pages[i];
+        return page->start + page->height <= y;
+    };
+    int lo = previous, hi = pages.length();
+    if (lo > 0 && !endsBeforeLine(lo - 1)) {
+        // Lines can arrive out of order. Search the earlier pages.
+        hi = lo - 1;
+        lo = 0;
+    } else {
+        // Most lines are on the same page or the next one.
+        for (int step = 0; step < 2 && lo < hi; ++step, ++lo) {
+            if (!endsBeforeLine(lo))
+                return lo;
+        }
+    }
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (endsBeforeLine(mid))
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
 BlockSpacing::BlockSpacing(ldomNode *enode, bool vertical)
 {
-    // Page-spacing eligibility is independent of horizontal alignment.
     // Known decorations and captions may move as rigid groups. A
     // floated initial anchors the whole opening prefix instead.
     bool spacing_heading = false, spacing_figure = false, spacing_decoration = false;
@@ -26,7 +53,18 @@ BlockSpacing::BlockSpacing(ldomNode *enode, bool vertical)
         }
         spacing_decoration |= ancestor->getAttributeValue(attr_aria_hidden) == U"true" &&
             ancestor->getText().trim().empty();
-        if (ancestor_id == el_p && ancestor->hasAttribute(attr_HasFirstLetter)) {
+        if (ancestor_id == el_p) {
+            // The reader marks text initials even when normalization removes
+            // their float. Only a floated opening letter needs a fixed prefix.
+            ldomNode *first = ancestor->getUnboxedFirstChild();
+            if (first && first->getNodeId() == el_span &&
+                first->getAttributeValue("data-kobalt-initial") == U"1") {
+                css_style_ref_t initial = first->getStyle();
+                if (!initial.isNull() && initial->display != css_d_none && initial->float_ == css_f_left)
+                    opening = first;
+            }
+        }
+        if (!opening && ancestor_id == el_p && ancestor->hasAttribute(attr_HasFirstLetter)) {
             // Color, font and other inline first-letter styles need
             // no anchored prefix. Only an actual initial exclusion does.
             LVArray<ldomNode *> initials;
@@ -36,7 +74,7 @@ BlockSpacing::BlockSpacing(ldomNode *enode, bool vertical)
                 if (node->getEffectiveNodeId() == el_pseudoElem && node->hasEffectiveAttribute(attr_FirstLetter)) {
                     css_style_ref_t initial = node->getStyle();
                     if (!initial.isNull() && initial->display != css_d_none &&
-                        (initial->float_ != css_f_none || hasAppliedInitialLetter(initial.get()))) opening = ancestor;
+                        (initial->float_ != css_f_none || hasAppliedInitialLetter(initial.get()))) opening = node;
                 }
                 for (int c=0; c<node->getChildCount(); ++c) initials.add(node->getChildNode(c));
             }
@@ -44,6 +82,13 @@ BlockSpacing::BlockSpacing(ldomNode *enode, bool vertical)
     }
     bool justify_prose = enode->getAttributeValue("data-kobalt-prose") == U"1";
     bool justify_fixed = spacing_heading || spacing_figure || spacing_decoration || opening;
+    // Publishers often use a spacer and a centered paragraph for a chapter
+    // title. Keep both fixed without treating reader-centered prose as a title.
+    if (!justify_prose && !justify_fixed && enode->getNodeId() == el_p) {
+        css_style_ref_t style = enode->getStyle();
+        justify_fixed = (!style.isNull() && style->text_align == css_ta_center) ||
+            enode->getText().trim() == U"\u00a0";
+    }
     bool spacing_safe = !vertical && (justify_prose || justify_fixed);
     for (ldomNode *ancestor = enode; spacing_safe && ancestor; ancestor = ancestor->getParentNode()) {
         if (!ancestor->isElement()) continue;
@@ -70,7 +115,10 @@ BlockSpacing::BlockSpacing(ldomNode *enode, bool vertical)
     for (int n=0; spacing_safe && n<spacing_nodes.length(); ++n) {
         ldomNode *node=spacing_nodes[n];
         lUInt16 node_id = node->getNodeId(); // 0 for text
-        if (node_id == el_br || node_id == el_code || node_id == el_math || node_id == el_ruby) {
+        // Anchored lines skip the running-float check. Only the opening
+        // letter's own float may share that exemption.
+        if (node_id == el_br || node_id == el_code || node_id == el_math || node_id == el_ruby ||
+            (opening && node_id == el_floatBox && node->getFirstChild() != opening && node->isFloatingBox())) {
             spacing_safe = false;
             break;
         }
@@ -200,15 +248,11 @@ void LVRendPageContext::collectJustificationLines()
     // Retain text boxes while split lines still exist. Unknown content disables
     // filling for its entire page. Footnotes and forced endings retain their spacing.
     int spacing_group_page = -1;
+    int lo = 0;
     for (int i=0; i<lines.length(); ++i) {
         LVRendLineInfo *line = lines[i];
         if ((line->flags & RN_SPLIT_FOOT_NOTE) || line->getHeight() <= 0) continue;
-        int lo=0, hi=page_list->length();
-        while (lo < hi) {
-            int mid=(lo+hi)/2;
-            if ((*page_list)[mid]->start + (*page_list)[mid]->height <= line->getStart()) lo=mid+1;
-            else hi=mid;
-        }
+        lo = blaze::spacingPage(*page_list, lo, line->getStart());
         if (lo >= page_list->length()) continue;
         LVRendPageInfo *page=(*page_list)[lo];
         if (line->flags & RN_LINE_SPACING_GROUP_START) spacing_group_page = lo;

@@ -1,26 +1,27 @@
 #pragma once
 #include <utility>
+#include "annotation_gestures.h"
+#include "app/reader_refresh_page.h"
+#include "app/reader_refresh_preview.h"
 #include <QPainterPath>
 #include "ui/style/metrics.h"
 #include "reading/header_footer.h"
 #include "render/page_refresh_regions.h"
 #include "render/screen_refresh.h"
-#include "reading/page_turn_animation.h"
+#include "model/page_turn_animation.h"
 #include "reading/highlight_geometry.h"
 #include "ui/input/brightness_gesture.h"
 #include <QWidget>
 #include <QImage>
 #include "ui/input/hold_timer.h"
+#include <QPointer>
 #include <QRegion>
-#include <QElapsedTimer>
 #include <QTimeLine>
 #include <QTimer>
-#include <QHash>
 #include <array>
 #include <functional>
 #include <tuple>
 class QPainter;
-class QTouchEvent;
 
 namespace kobalt {
 struct AnnotationGeometry;
@@ -37,7 +38,7 @@ struct ProgressBarColors
 void paintProgressBar(QPainter &painter, int left, int span, int edge, bool atTop, qreal fraction,
                       const QVector<double> &ticks, const ProgressBarColors &colors);
 
-class ReadingPage : public QWidget
+class ReadingPage : public ReaderRefreshPage, public ReaderRefreshPreview
 {
 public:
     QImage image;
@@ -51,17 +52,10 @@ public:
         int columns = 1, columnSpacing = 0;
 
         int lineHeight() const;
-        void paintText(QPainter &painter, const QRect &text, const QVector<int> &words,
-                       const QColor &ink) const;
+        void paintText(QPainter &painter, const QRect &text, const QColor &ink) const;
     };
 
     ReflowLayout reflowLayout;
-    // A short sample from the displayed page, read when a viewport transition
-    // starts. Lengths are in Unicode characters; transition widths remain estimates.
-    void setReflowText(const QString &text);
-
-    const QVector<int> &reflowWordLengths() const { return wordLengths; }
-
     // Show estimated text lines while the replacement page is laid out.
     void setViewportTransition(bool active);
 
@@ -118,8 +112,13 @@ public:
     // The header's accessible text: its slots from left to right.
     QString headerText() const;
     void setPanelBelowHeader(bool visible);
-    int topHeight() const;
-    int bottomHeight() const;
+    int topHeight() const override;
+    int bottomHeight() const override;
+
+    qint64 imageKey() const override { return image.cacheKey(); }
+
+    QImage bodyImage() const override { return image; }
+
     QRect headerTextRect() const;
     // The footer's text line, in page coordinates. Empty without a footer.
     QRect footerTextRect() const;
@@ -135,6 +134,13 @@ public:
     std::function<void(QPoint)> held;
     // An image hold takes precedence over text selection, including annotation mode.
     std::function<bool(QPoint)> imageHeld;
+
+    void setLongPressDuration(int ms)
+    {
+        if (holdTimer.interval() != ms)
+            holdTimer.setInterval(ms);
+    }
+
     // Ends the current touch: no lookup, tap, swipe or light change follows.
     void cancelHold(bool cancelTurn = true);
 
@@ -156,15 +162,17 @@ public:
     std::function<void(bool)> lightFinished;
     static QRegion annotationContour(const QVector<QRect> &rectangles, bool vertical = false);
     void setAnnotationInputEnabled(bool enabled);
-    void setAnnotationHandles(const AnnotationGeometry &geometry);
+    void setAnnotationHandles(const AnnotationGeometry &geometry,
+                              Qt::ArrowType endArrow = Qt::NoArrow);
     QRect annotationHandleRect(bool start) const;
     QRegion annotationHandleHitRegion() const;
-    // Only the drawn handle dots. A popover over a handle passes these on.
-    QRegion annotationHandleDotRegion() const;
+    // The full tap targets, even when the dots are drawn smaller.
+    QRegion annotationHandleTapRegion() const;
     // Boundary -1 starts a new drag; 0 and 1 move the source start and end.
     std::function<bool(QPoint, int)> annotationDragStarted;
     std::function<void(QPoint)> annotationDragMoved;
     std::function<void(bool)> annotationDragFinished;
+    std::function<bool()> annotationEndHandleTapped;
 
     bool annotationContains(QPoint point) const { return draftContour.contains(point); }
 
@@ -175,11 +183,13 @@ public:
     // refreshContent consumes its old and new damage with the page image.
     void installAnnotationFrame(const QVector<QRect> &draft,
                                 const QVector<HighlightGeometry> &saved, bool vertical = false,
-                                const AnnotationGeometry *geometry = nullptr);
+                                const AnnotationGeometry *geometry = nullptr,
+                                Qt::ArrowType endArrow = Qt::NoArrow);
     void mark(const QVector<QRect> &rectangles);
     void revealLinks(const QVector<QRect> &rectangles, const QVector<QRect> &footnotes = {});
     std::function<void(QPoint)> tapped;
     std::function<void(int)> swiped;
+    std::function<void(bool upward)> swipedForMenu;
 
     // Available only while a completed input gesture calls tapped or swiped.
     quint32 gestureTimestamp() const { return gestureTime; }
@@ -190,26 +200,42 @@ public:
     QImage snapshot(bool sleeping = false) const;
     bool needsImageCleanup(bool colorDisplay);
     // Cached chrome with the bookmark ribbon, without copying the page body.
-    QImage stripSnapshot(bool footer) const;
+    QImage stripSnapshot(bool footer) const override;
     void refreshContent(bool reading = false, bool now = false,
                         PageTurnRefreshStrength strength = PageTurnRefreshStrength::Standard,
                         bool einkPreview = false, bool colourPreview = true);
     void refreshStrips();
 
-    std::function<void(QRegion)> previewDirectDamage;
+    bool sweeping() const override { return pageTurnAnimation.state() == QTimeLine::Running; }
 
-    bool sweeping() const { return pageTurnAnimation.state() == QTimeLine::Running; }
-
-    // The final sweep paint can reach the host after the animation has stopped.
-    bool takePreviewSweepFrame();
+    bool takePreviewSweepFrame() override;
     bool deferSweepInput(std::function<void()> input);
 
-    void cancelSweepInput() { pendingSweepInput = {}; }
+    void cancelSweepInput() override { pendingSweepInput = {}; }
+
+    QRegion takeStrongPageTurnDamage() override;
+
+    // The toolbar can be rebuilt while this page remains on screen.
+    void setRefreshControls(QWidget *toolbar) { refreshControls = toolbar; }
+
+    bool isRefreshToolbar(const QObject *object) const override
+    {
+        return refreshControls && refreshControls.data() == object;
+    }
+
+    bool refreshControlsVisible() const override
+    {
+        return refreshControls && refreshControls->isVisible();
+    }
 
     // BOOX may prepare its canvas after the reader's post-turn refresh.
-    QRegion pendingStrongPageTurnDamage() const { return strongPageTurnDamage; }
+    QRegion pendingStrongPageTurnDamage() const override { return strongPageTurnDamage; }
 
-    void consumeStrongPageTurnDamage(const QRegion &damage) { strongPageTurnDamage -= damage; }
+    void consumeStrongPageTurnDamage(const QRegion &damage) override
+    {
+        strongPageTurnDamage -= damage;
+    }
+
     // Set before refreshContent when the engine prepared the changed rectangle
     // from the image with this cache key to `image`. 0 means not prepared.
     QRect preparedDamage;
@@ -254,6 +280,7 @@ private:
     HeaderState headerState;
     FooterState footerState;
     QImage renderedBody, headerPixels, footerPixels;
+    QPointer<QWidget> refreshControls;
     QRegion strongPageTurnDamage;
 
     // The refresh regions of the last two page images, by image cache key, so
@@ -280,7 +307,6 @@ private:
     void paintContents(QPainter &painter, bool sleeping = false) const;
     void paintBody(QPainter &painter) const;
     bool changingViewport = false;
-    QVector<int> wordLengths;
     int headerRightWidth() const;
     ui::HoldTimer holdTimer;
     enum class HoldTarget { Current, Stale };
@@ -290,20 +316,13 @@ private:
     QRegion draftContour, annotationColorRegion;
     QPainterPath draftOutline, candidateOutline;
 
-    struct AnnotationHandle
-    {
-        QPoint center, target;
-        bool visible = false;
-    };
-
-    std::array<AnnotationHandle, 2> annotationHandles;
-    QRegion annotationHandleRegion(int radius) const;
+    AnnotationHandles annotationHandles;
     // The handle under the finger, drawn larger until the press ends; -1 for none.
     int pressedHandle = -1;
     void setPressedHandle(int handle);
-    bool annotationInputEnabled = false, annotationDragging = false;
-    QPoint annotationDragOffset;
-    int annotationPointerBoundary = -1;
+    bool annotationInputEnabled = false;
+    AnnotationSelectionGesture annotationGesture;
+    AnnotationToggleGesture annotationToggle;
     void beginPointer(QPointF point, const QInputEvent *event);
     void triggerHold();
     bool annotationVertical = false, installingAnnotationFrame = false;
@@ -324,11 +343,6 @@ private:
     void pressRevealedLink(QPoint point);
     void clearRevealedPress();
     bool tracking = false, moved = false, consumed = false;
-    QElapsedTimer touchClock;
-    QHash<int, QPointF> touchOrigins;
-    bool multipleTouch = false, annotationTouch = false, rightPressed = false, rightMoved = false;
-    bool annotationCenter(QPointF point) const;
-    bool annotationTouchEvent(QTouchEvent *event);
     QPointF origin, latest;
     kobalt::ui::BrightnessGesture brightnessGesture;
     void updatePointer();

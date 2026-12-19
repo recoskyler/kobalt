@@ -1,4 +1,5 @@
 #pragma once
+#include <QFileDevice>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -29,6 +30,11 @@ struct Paths
     QString bookState(const QString &identity) const;
 };
 
+// Writes `bytes` through a temporary file, so a failed write keeps the old
+// file. Marks the write as blocking `operation` and reports running out of
+// file descriptors. Nonzero `permissions` apply to the new file.
+bool writeFileAtomically(const QString &path, const QByteArray &bytes, const char *operation,
+                         QFileDevice::Permissions permissions = {});
 bool writeJson(const QString &path, const QJsonObject &object);
 
 enum class ReadStatus { Ok, Missing, Unreadable, TooLarge, Invalid, Unsupported, DatabaseError };
@@ -72,6 +78,8 @@ bool writeReadingActivity(const Paths &, const QString &identity, const QJsonObj
                           const QJsonObject &speed,
                           const std::function<bool(QSqlDatabase &)> &history,
                           const QString &legacy = {});
+// Normalize the current settings without writing a migration or waiting for the writer.
+JsonRead readPreferencesOnly(const QString &path);
 JsonRead readPreferences(const QString &path);
 bool writePreferences(const QString &path, const QJsonObject &);
 // Apply only the fields changed between these two snapshots, including removals.

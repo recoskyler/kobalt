@@ -45,6 +45,18 @@ private:
 void koblazeSetPairKerning(bool enabled);
 bool koblazePairKerning();
 
+/// While set, a face that clears its caches keeps what it found out about its
+/// fast shaping paths: which ones failed their check against HarfBuzz, and how
+/// many runs it has checked. For a host that clears caches to free memory and
+/// does not lay out again.
+void koblazeKeepShapingVerdicts(bool keep);
+bool koblazeKeepsShapingVerdicts();
+
+/// While set, a lookup by position and a draw visit every spine item, as
+/// CREngine does, and do not use the rows that the document keeps for them.
+/// For a check of the two against each other.
+void koblazeWalkAllSpineItems(bool all);
+
 /// Measure plain left-to-right Latin text word by word. HarfBuzz shapes
 /// each different word once; the face keeps its widths, and the kerning
 /// between a word and the space next to it, in memory. Text is measured
@@ -144,6 +156,10 @@ void koblazeForgetDocumentFontData();
 /// ldomDocument::setKoblazeDropEmptyPages() leaves out pages without height.
 #define KOBLAZE_DROP_EMPTY_PAGES 1
 
+/// ldomDocument::setKoblazeDropBlankPages() leaves out pages that would show
+/// only margins or padding.
+#define KOBLAZE_DROP_BLANK_PAGES 1
+
 /// ldomDocument::koblazeSaveLayout() and koblazeRestoreLayout() keep the
 /// layout of a document aside while another layout is tried, for example
 /// the next slice, and bring it back when that layout is stopped.
@@ -156,5 +172,11 @@ void koblazeForgetDocumentFontData();
 /// ldomDocument::koblazeRelayout() lays out a document again with the styles
 /// of its last layout, for example for another layout slice.
 #define KOBLAZE_RELAYOUT 1
+
+/// ldomDocument::setKoblazeSliceStartMargin() and
+/// koblazeSliceHadStartMargin(): the margin between a slice's first block and
+/// the block before it, which a page break does not discard after a block
+/// that avoids a break after it.
+#define KOBLAZE_SLICE_START_MARGIN 1
 
 #endif

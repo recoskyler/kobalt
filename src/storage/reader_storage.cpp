@@ -5,9 +5,9 @@
 #include "profile_database.h"
 #include "preview_store.h"
 #include "bookmark_store.h"
-#include "reading/appearance_settings.h"
-#include "reading/reading_progress.h"
-#include "reading/sleep_screen.h"
+#include "settings/preferences.h"
+#include "model/native_progress.h"
+#include "model/sleep_settings.h"
 #include "support/diagnostics.h"
 #include <QDir>
 #include <QFileInfo>
@@ -179,16 +179,23 @@ QString Paths::bookState(const QString &identity) const
                          + ".json");
 }
 
-bool writeJson(const QString &path, const QJsonObject &object)
+bool writeFileAtomically(const QString &path, const QByteArray &bytes, const char *operation,
+                         QFileDevice::Permissions permissions)
 {
-    mainthread::BlockingOperation blockingOperation("json-write");
+    mainthread::BlockingOperation blockingOperation(operation);
     QSaveFile file(path);
-    const auto bytes = QJsonDocument(object).toJson();
     if (!file.open(QIODevice::WriteOnly)) {
-        reportDescriptorExhaustion("json-write");
+        reportDescriptorExhaustion(operation);
         return false;
     }
+    if (permissions)
+        file.setPermissions(permissions);
     return file.write(bytes) == bytes.size() && file.commit();
+}
+
+bool writeJson(const QString &path, const QJsonObject &object)
+{
+    return writeFileAtomically(path, QJsonDocument(object).toJson(), "json-write");
 }
 
 JsonRead parseJsonObject(QByteArray bytes)
@@ -587,6 +594,11 @@ bool savePreferences(const QString &path, const QJsonObject &object)
     return writeJson(path, clean);
 }
 } // namespace
+
+JsonRead readPreferencesOnly(const QString &path)
+{
+    return normalizePreferences(readJsonFile(path));
+}
 
 JsonRead readPreferences(const QString &path)
 {

@@ -1,6 +1,6 @@
 # Typography and page layout checks
 
-Label `layout`. Build `mac-tests`, then run `ctest --preset mac -L layout` from `platforms/desktop/`. `ctest --preset mac -N -L layout` lists its tests.
+Label `layout`. Build `mac-tests`, then run `ctest --preset mac -L layout` from the repository root. `ctest --preset mac -N -L layout` lists its tests.
 
 These checks cover the CREngine layout groups, publisher markup, the document cache, advanced text, columns, page spacing, paragraph adjustments, custom CSS, book normalization and the representative literary corpus. The `engine` checks render through CREngine directly and compare pixels, geometry and source positions. The `desktop` checks apply the same settings through the production reader. `component.ui`, in [Settings and controls](settings.md), checks the paragraph sliders and continuation hints.
 
@@ -16,7 +16,7 @@ Set `KOBALT_NESTING_PROBE=<depth>` when running `engine.epub-compatibility` to p
 
 Hybrid regressions keep the chapter usable when a prepared document cannot resolve its reading position. Such a document is dropped and not built again for the same appearance. The page estimate regression opens a chapter whose heading is visible by itself and hidden by a publisher CSS rule in the whole book. When pagination finishes at the Chapter 4 heading, the book page and total must match the first visible paragraph in the whole book, in portrait and in two-column landscape. Both a prepared layout and a fresh layout must leave the chapter in place and preserve the next turn. Direct navigation and saved page lookups also reject the hidden heading and keep a later visible passage in place. The reverse switch also keeps the whole book and its displayed page when publisher CSS hides that heading in the chapter. The session regression deliberately damages the prepared document and checks that the requested turn and later turns succeed in chapter mode without an error. In a long chapter, the text around a search hit must match the whole book, including when the part containing the hit has no layout. A record saved by the whole book must open chapter mode in a later slice with the page numbers of the whole book, and keep them while the reader reads on. `desktop.hybridReopensCounted` closes a book that Hybrid laid out as a whole and opens it again: the chapter must show the same book and chapter pages at once, without an estimate, for whole chapters and for slices.
 
-The page layout check compares the ink in a multi-page inline table with the same table on one tall page. It checks that a small inline box with a negative margin can still draw into the page margin.
+The page layout check compares the ink in a multi-page inline table with the same table on one tall page. It checks that a small inline box with a negative margin can still draw into the page margin. It also compares CSS first letters and floated spans with the same line height set directly on the float. It checks CSS raised and dropped initials, and keeps a float visible when chapter-start spacing reduces the margin it extends into.
 
 The flex checks compare a text row with a right margin to the same row with a gap. They check item positions with margins during growth and in a reversed row, and percentage width limits against the containing row. The flex checks also cover a label beside a taller item, a centered column with a definite height, a percentage sidebar and an inline badge at its natural width. The page layout check covers a centered verse block, sibling widths at three viewport sizes, wrapping, gaps, weighted growth, and a row taller than a page. An unused flex selector must produce the same pixels as ordinary block layout. The chapter slice check opens a long, plain flex column in slices and compares every page start and image with the whole book. The page estimate check uses short chapter slices to exercise handoff inside a chapter with 100 wrapping rows. A fixed-height column at 40 px reader text must keep the same page starts and pixels after a chapter handoff on a 320 × 360 viewport.
 
@@ -31,6 +31,10 @@ The session checks also request an appearance edit while the worker has adopted 
 The Hybrid checks also cover interrupted chapter-place reads, publisher-font reuse across the whole-book build, font axes and the publication language after a parked build resumes from a preview, parked-cache ownership and abandonment after a cached document opens. Rendering policy 5 rebuilds pagination that may contain another book's publisher-font metrics. Parsed-book data remains compatible and is retained. Search-context resolution and refusal handling do not change either cache format.
 
 The restored `reader`, `publisher-markup`, `local-reader` and `document-word-count` checks keep the original assertions. Their focused EPUBs are generated offline in C++ with the original text, span IDs, markup and resource paths. `engine.document-cache` is a separate check, so `engine.reader` stays within the child deadline under parallel execution. `engine.reader` also links the portable Kobo position codec, but it does not load Nickel or inspect firmware symbols. Its variable-font cases need the pinned Amstelvar fixture and fail rather than skip without it.
+
+`engine.large-book-storage` checks the storage factor for devices above and below 400 MiB of memory and the reading of `MemTotal`. It then lays out a generated book of 120,000 elements as a whole book and checks that page turns leave the saved parsed-book cache current, which holds only while the engine keeps the book's element and layout records in memory ([Memory for large books](../engines/blaze.md#memory-for-large-books)).
+
+`engine.spine-item-rows` lays out generated books whose chapters overlap, have no box or end in a float below the chapter. For every page it compares lookups at five rows, four columns and every direction, and the page image, with the rows of the spine items and with CREngine's walk over all of them. It repeats this after a resize, and checks that a book of fewer than 16 spine items keeps no rows.
 
 `engine.css-class-index` compares indexed and scanned styles, including imports, equal specificity and pseudo-elements. It also checks that leaving nested stylesheet scopes restores the outer rules in order. It also compares page starts and rendered pixels for equivalent selectors.
 
@@ -56,17 +60,17 @@ Chapter slices also compare every page start and image against the whole book wh
 
 ## Shared locations and the engine interface
 
-`engine.location-round-trip` opens the real EPUB fixtures in `tests/fixtures`. For sampled text nodes of each spine item it converts three CREngine positions to a shared location and back, and requires the same place in the text. It also parses the source XHTML and requires the same element name and the same counted text at each location path. To report on other books, run `kobalt-location-round-trip-tests FOLDER` with `QT_QPA_PLATFORM=minimal`; it prints one line for each EPUB in the folder and requires nothing. See [the location format](../engines/contract.md#location-format).
+`engine.location-round-trip` opens the real EPUB fixtures in `tests/fixtures`. For sampled text nodes of each spine item it converts three CREngine positions to a shared location and back, and requires the same place in the text. It also parses the source XHTML and requires the same element name and the same counted text at each location path. To report on other books, run `kobalt-location-round-trip-tests FOLDER` with `QT_QPA_PLATFORM=minimal`; it prints one line for each EPUB in the folder and requires nothing. See [Shared locations](../engines/locations.md).
 
 `engine.engine-contract` checks each state of an engine query and that a value of another layout is not current. Through the engine interface it then requires that the whole-book engine reports exact book and chapter pages on every page, and a new layout generation after a font size change. It has no engine that leaves chapters without layout yet.
 
 ## Check a folder of EPUBs
 
-From `platforms/desktop/`, configure the [Mac preset](../building.md#mac) if needed, then run:
+From the repository root, configure the [Mac preset](../building.md#mac) if needed, then run:
 
 ```sh
 cmake --build --preset mac --target kobalt-local-reader-tests
-../../build/desktop-mac/kobalt-local-reader-tests --epub-folder "/path/to/books"
+build/desktop-mac/kobalt-local-reader-tests --epub-folder "/path/to/books"
 ```
 
 On Linux, use the `linux` preset and `build/desktop-linux/` output directory.
@@ -87,7 +91,7 @@ The regular `engine.figure-layout` check also opens the accepted `tests/fixtures
 
 For a dedicated before/after EPUB, run `kobalt-figure-layout-tests --review-document <output-directory>`. It writes `figure-caption.epub` and two page captures at 600 × 800 pixels and 96 PPI. Pass that EPUB as a third argument to capture the same bytes with another build. Set `KOBALT_TEST_FIGURE_EXPECT_SPLIT=1` only for the baseline build: the check requires the image on page one and the caption on page two. The candidate requires both on page two. The command uses the same checked-in fixture as the regular test. The document uses ordinary prose to reach the page boundary. It contains no fixed-height spacer.
 
-`tests/fixtures/reporter-figure-float.epub` reproduces the CSS and figure markup from [MobileRead post 467](https://www.mobileread.com/forums/showpost.php?p=4622373&postcount=467). It retains `display:inline-block`, `float:left`, `width:100%`, authored break avoidance and viewport-relative image limits. The image is a generated portrait rectangle. The omitted surrounding prose is synthetic, and the local image path uses PNG. The regular figure check rejects image/prose overlap and caption displacement, including right floats, narrower floats with wrapped prose and a page-boundary placement. It requires selection rectangles for each visible search hit before checking for overlap. It collects time-sliced search results before checking text and geometry, so CPU scheduling does not decide the expected match count. It checks both themes, reading densities, columns, cache reopening and viewport restoration. A separate matrix checks ordinary floats at the saved-reference limit and beyond it, including cache reopening. Run `kobalt-figure-layout-tests --reporter-document <output-directory>` to capture this book, or `--reporter-only` for its focused matrix.
+`tests/fixtures/reporter-figure-float.epub` tests a floated figure with `display:inline-block`, `float:left`, `width:100%`, authored break avoidance and viewport-relative image limits. The image is a generated portrait rectangle. The omitted surrounding prose is synthetic, and the local image path uses PNG. The regular figure check rejects image/prose overlap and caption displacement, including right floats, narrower floats with wrapped prose and a page-boundary placement. It requires selection rectangles for each visible search hit before checking for overlap. It collects time-sliced search results before checking text and geometry, so CPU scheduling does not decide the expected match count. It checks both themes, reading densities, columns, cache reopening and viewport restoration. A separate matrix checks ordinary floats at the saved-reference limit and beyond it, including cache reopening. Run `kobalt-figure-layout-tests --reporter-document <output-directory>` to capture this book, or `--reporter-only` for its focused matrix.
 
 The default keeps a fitting figure together. It does not defer figures past later prose to fill gaps. The original MobileRead report supplied no book sample; the synthetic fixtures do not establish compatibility with every publisher layout.
 
@@ -99,7 +103,7 @@ Set `KOBALT_TEST_CAPTURE_DIR` for app captures of the column checks, or `KOBALT_
 
 `corpus.multilingual` uses unchanged source JSON for Arabic, Hebrew, Hindi and Japanese from the original fixture set. `tests/fixtures/public-domain/catalog.json` keeps their original file checksums, and the test verifies the source files and chapter checksums. It packages the first eight paragraphs of each of the first two chapters in C++, with the original text, author, source revisions, rights and Wikisource contributor attribution. The source works are public domain. The transcriptions keep the CC BY-SA 4.0 terms in the accompanying `LICENSE` and the EPUB metadata. This bounded corpus is separate from the screenshot corpus in [Screenshots and gallery](gallery.md). Neither gives a full international rendering guarantee.
 
-## Experimental book normalization
+## Book normalization
 
 `ctest --preset mac -R "engine.beautifier|model.appearance-settings|session.(reading-book|bookmark-session|highlight-session)"` runs the book normalization checks with the saved state, bookmarks and highlights that it affects.
 

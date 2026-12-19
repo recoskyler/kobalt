@@ -6,7 +6,7 @@ The initial import is the library portion of the local koblaze fork at `6d3946ed
 
 The import holds the library sources and headers, the image scaler, the default style sheets and the license notices. It leaves out the CoolReader applications and their packaging, the bundled third-party libraries that Kobalt does not build, and the upstream lint setup, test scripts and development notes. Kobalt supplies its enabled third-party libraries through `dependencies/`. Kobalt configures `src/engine/blaze/CMakeLists.txt` with `AUTO=OFF`. It builds the imported source and Blaze extensions into the same library.
 
-The engine knows a fixed list of hyphenation pattern names. `src/engine/blaze/data/hyphenation-patterns.txt` holds that list. The pattern files themselves are not part of the engine source: Kobalt ships its own selection from `assets/hyph`.
+The engine knows a fixed list of hyphenation pattern names. `src/engine/blaze/data/hyphenation-patterns.txt` holds that list. Kobalt ships the pattern files listed there from `assets/hyph`.
 
 Preserve the GPLv2 notice in `src/engine/blaze/README.TXT`, the license text in `src/engine/blaze/COPYING`, the image-scaler license, and the copyright headers. Keep self-contained Blaze code in `extensions/`. Edit the inherited files where the parser, formatter or font manager needs to call it. The former `dependencies/crengine-patches.txt` series and its patch files are retained in Git history. Their changes are integrated into this source; builds do not apply a second engine patch stack.
 
@@ -37,7 +37,7 @@ Blaze keeps its cancellation and pause callbacks and its chapter-window selectio
 
 The document methods in [chapter_layout.cpp](../../src/engine/blaze/extensions/chapter_layout.cpp) select the blocks in a chapter slice and save and restore their layout. They use the existing private document state. The inherited block renderer calls `koblazeEnterBlock` when it reaches a block. The same file holds the view and document methods for swapping alternate layouts. [Page spacing](../../src/engine/blaze/extensions/page_spacing.cpp) classifies the lines that may move, records their gaps after page splitting, and maps between displayed and source coordinates. The renderer supplies the current float and initial-letter positions. The page splitter owns the serialized fields.
 
-Each font face owns a word cache. The [cache](../../src/engine/blaze/extensions/word_cache.cpp) stores shaped words and kerning by language. The [fast shaping methods](../../src/engine/blaze/extensions/fast_shaping.inc) compile with `lvfntman.cpp` because CREngine defines its FreeType face inside that file. Its measurement loop selects the shaping path and checks sampled widths and flags against HarfBuzz. The face clears its caches when font settings change. Shaping overrides live in `extensions/shaping_options.cpp`. The font manager also owns an [embedded font cache](../../src/engine/blaze/extensions/document_fonts.cpp). It shares the bytes between chapter documents of the same book. The font manager still opens the resource, checks its size and registers the font with FreeType.
+Each font face owns a word cache. The [cache](../../src/engine/blaze/extensions/word_cache.cpp) stores shaped words and kerning by language. The [fast shaping methods](../../src/engine/blaze/extensions/fast_shaping.inc) compile with `lvfntman.cpp` because CREngine defines its FreeType face inside that file. Its measurement loop selects the shaping path and checks sampled widths and flags against HarfBuzz. The face clears its caches when font settings change. Shaping overrides live in `extensions/shaping_options.cpp`. The font manager also owns an [embedded font cache](../../src/engine/blaze/extensions/document_fonts.cpp). It shares the bytes between chapter documents of the same book. The font manager still opens the resource, checks its size and registers the font with FreeType. When the last document closes, the font manager shuts down so that storage can be released. The next start reuses the last font discovery and its registration metadata while every candidate font file keeps its path, origin, size and modification time; otherwise it opens the files again.
 
 For a change to text layout, check both the inherited `lvtextfm.cpp` and [Blaze’s vertical formatter](../../src/engine/blaze/extensions/vertical/lvtextfm_vert.cpp). They still compile together because the vertical formatter uses the private formatter class. The [vertical box painter](../../src/engine/blaze/extensions/vertical/vertical_boxes.cpp) maps borders, fills and background images into screen coordinates. The inherited renderer selects it using the writing mode of the current box and page. Both writing modes use the image sizing, positioning and tiling code in `drawutil.cpp`. Vertical pages supply their painted rectangle and clip on all four sides. Bold Reading and ordinary text use the same [font variation settings](../../src/engine/blaze/extensions/font_selection.cpp). Changes to block layout or the DOM also need testing with a chapter window and a complete document. Use the [layout regressions](../validation/layout.md) to compare them.
 
@@ -48,6 +48,27 @@ The CSS parser keeps the selector grammar and cascade order. The [ancestor filte
 The EPUB importer resolves manifest fallback chains before building chapter fragments. Page lists use CREngine’s existing NCX and EPUB navigation parsers. Chapter windows retain the target ID for a printed page outside the loaded chapter. The reader resolves it when the page is selected.
 
 Blaze uses libwebp for still images and for the first composited frame of an animation. Layout reads the WebP header. A still-image decoder can produce a smaller raster when the drawing destination accepts one. FreeType uses Brotli for WOFF2. The embedded font cache retains reconstructed single-face fonts so other sizes and chapter windows can share them. Font collections use FreeType’s collection handling.
+
+## Memory for large books
+
+CREngine keeps the element and layout records of a document in memory up to a limit for each kind of record. When a book needs more, CREngine drops records and reads them back from the parsed-book cache when it needs them. A lookup from the document root and a page draw both visit every spine item of a whole book. In a book over the limit, each one then reads and inflates most of the dropped records again.
+
+CREngine's own limits hold about 75,000 elements. Blaze multiplies them with `setStorageMaxUncompressedSizeFactor` each time it creates a document. `setUnpackedStorageLimit()` in [`engine_document.cpp`](../../src/engine/blaze/adapter/engine_document.cpp) picks the factor once, from `MemTotal` in `/proc/meminfo`.
+
+| Memory of the device | Factor | Elements that fit, about | Most memory for records |
+| --- | --- | --- | --- |
+| More than 400 MiB, or not known | 4 | 275,000 | 55 MiB |
+| 400 MiB or less | 2 | 150,000 | 28 MiB |
+
+A book over the limit of its factor still turns pages fast. The document keeps the top and bottom of each spine item, 8 bytes for each, and a lookup or a draw starts at the right one ([`child_rows.cpp`](../../src/engine/blaze/extensions/child_rows.cpp)). On a Mac, a page turn in a generated book of 400,000 elements took 3 ms anywhere in the book, against 7 to 27 ms without these rows. The whole-book layout of such a book is still slow, because the layout itself writes every record.
+
+A book uses only the memory that its records need, so the factor costs nothing in a book that was under the old limits. The factor is a limit on memory, not a format: it changes no cache and no page.
+
+Measured on a Kobo Clara BW (438 MiB) with a complete Shakespeare of 257,000 elements, laid out as a whole book: a page turn took about 600 ms with CREngine's limits and about 40 ms at factor 4. The whole-book layout took about 340 s and 90 to 130 s. Nickel's process used 34 MB more memory after reading, and 135 MB stayed available. Factor 2 was not measured on a device. A generated book of 600,000 elements at factor 8 left less than 10 MB available on that Kobo.
+
+Laying out a whole book also fills the word and glyph caches of each font face. Blaze clears them when the layout of a whole book ends, because reading needs only the words of the pages near the reader. On the Mac that frees 7 MB for a novel and 19 MB for the Shakespeare, and the first page drawn afterwards takes about a millisecond. The caches belong to the font faces, not to a document, so the whole-book build in Hybrid also empties what the chapters filled. A chapter layout or a preview does not clear them. Each face keeps its fast shaping verdicts across the clear, so pages draw with the shaping that laid them out.
+
+A book over the limit is slow in the same way. The fix for such a book is to stop the lookups and the page draw from visiting every spine item, not a larger factor.
 
 ## Cache compatibility
 

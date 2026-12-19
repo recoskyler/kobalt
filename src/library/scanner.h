@@ -18,6 +18,10 @@ public:
     // false when the folder cannot be read, so its books are kept.
     virtual bool list(const Folder &folder, QVector<Entry> &files,
                       const std::atomic<bool> &cancelled) = 0;
+
+    // A removable folder can disappear between listing and reading metadata.
+    virtual bool available(const QString &) const { return true; }
+
     virtual std::unique_ptr<QIODevice> open(const Entry &entry) = 0;
 };
 
@@ -25,9 +29,30 @@ public:
 class LocalSource final : public Source
 {
 public:
+    struct Options
+    {
+        // Absolute hidden folders to walk anyway, with everything inside
+        // them, such as Kobalt's .adds/kobalt/books on Kobo. Other hidden
+        // folders hold application data or deleted files, so they are left out.
+        QStringList kept;
+        // Leaves out a file. Runs on the scan thread, so it may read storage.
+        std::function<bool(const QString &path)> excluded;
+        // An empty mount point must not count as an empty collection.
+        QString removableRoot;
+    };
+
+    LocalSource() = default;
+
+    explicit LocalSource(Options options) : options(std::move(options)) { }
+
     bool list(const Folder &folder, QVector<Entry> &files,
               const std::atomic<bool> &cancelled) override;
+    bool available(const QString &folder) const override;
     std::unique_ptr<QIODevice> open(const Entry &entry) override;
+
+private:
+    Options options;
+    bool skippedFolder(const QString &directory) const;
 };
 
 bool isBookName(const QString &name);

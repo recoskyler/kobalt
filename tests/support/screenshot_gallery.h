@@ -61,7 +61,7 @@ inline const QStringList &screenshotDevices()
 }
 
 // Every viewport has light and dark captures. The e-reader viewports also have
-// light captures with 150% interface text, "large". Phone mode supports 100%
+// light captures with 125% interface text, "large". Phone mode supports 100%
 // interface text only.
 inline QStringList screenshotThemes(const QString &device)
 {
@@ -108,6 +108,7 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "page-turn-animation", "Android page turn animation setting" },
         { "page-turn-sweep", "Android banded sweep: mid-turn" },
         { "light-dark-mode", "Dark-mode shortcut in Light" },
+        { "light-brightness-swipe-only", "Light with brightness swipes only" },
         { "android-brightness", "Android screen brightness" },
         { "android-brightness-controls", "Android brightness controls settings" },
         { "android-brightness-system", "Android system settings" },
@@ -131,6 +132,12 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "annotation-note", "Highlight with a note" },
         { "annotation-note-color", "Color of a noted highlight" },
         { "annotation-note-editor", "Write a note" },
+        { "annotation-page-end", "Selection at the end of a page" },
+        { "annotation-page-extend", "Page-end selection actions" },
+        { "annotation-page-extend-vertical", "Page-end selection actions in vertical text" },
+        { "annotation-page-continued", "Selection on the next page" },
+        { "annotation-page-return", "Previous-page selection actions" },
+        { "annotation-page-return-vertical", "Previous-page selection actions in vertical text" },
         { "annotation-saved", "Saved highlight" },
         { "annotation-start", "Start a selection" },
         { "annotations", "Empty annotation list" },
@@ -177,8 +184,24 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "button-controls", "Button controls: physical buttons" },
         { "button-actions", "Button controls: actions" },
         { "button-controls-none", "Button controls: Do nothing" },
+        { "long-press-duration", "Controls: long press duration" },
         { "swipe-controls", "Controls: page navigation entry" },
         { "navigate", "Navigate: reading position and chapter jumps" },
+        { "settings-engine-after-nitpicks", "Nitpicks in System settings" },
+        { "settings-sleep-and-wake", "Sleep and wake in System settings" },
+        { "settings-system-developer", "Developer in System settings" },
+        { "settings-nitpicks-sections", "Nitpicks sections" },
+        { "settings-menu-reading-time", "Reading time in status bar" },
+        { "settings-menu-reading-time-choices", "Reading time choices" },
+        { "settings-disable-warmth-swipes", "Disable warmth swipes in Nitpicks" },
+        { "settings-menu-swipe", "Open reader menu in Nitpicks" },
+        { "settings-swipe-limits-row", "Edge swipe limits in Nitpicks" },
+        { "settings-swipe-limits", "Edge swipe limits: brightness and warmth" },
+        { "settings-swipe-limits-brightness", "Edge swipe limits: brightness only" },
+        { "settings-swipe-limits-keypad", "Edge swipe limits: typing a value" },
+        { "settings-swipe-limits-moved", "Edge swipe limits: 1% to 80%" },
+        { "settings-menu-swipe-choices", "Open reader menu choices" },
+        { "settings-menu-swipe-enabled", "Tap or swipe selected" },
         { "page-navigation", "Page navigation and swipe direction" },
         { "swipe-direction-taps-only", "Swipe direction saved with Taps only" },
         { "settings-chapter-navigation", "Controls: navigation and links" },
@@ -192,18 +215,31 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "image-viewer-fit", "Image viewer" },
         { "image-viewer-zoomed", "Image viewer: zoom and pan" },
         { "dictionary-downloading", "Dictionary download in progress" },
+        { "dictionary-extracting", "Extracting a dictionary" },
+        { "dictionary-indexing", "Indexing a dictionary" },
+        { "dictionary-downloaded-definition", "Downloaded dictionary definition" },
         { "dictionaries", "Manage dictionaries" },
         { "dictionary-choices", "Choose a dictionary" },
+        { "dictionary-card", "Dictionary lookup" },
+        { "dictionary-card-expanded", "Expanded dictionary panel" },
+        { "dictionary-card-vertical", "Dictionary lookup in vertical text" },
+        { "dictionary-card-expanded-vertical", "Expanded dictionary panel in vertical text" },
         { "dictionary-definition", "Dictionary definition" },
         { "dictionary-highlighted-word", "Word selected in a dictionary definition" },
         { "dictionary-nested-definition", "Nested dictionary definition" },
         { "dictionary-definition-page-2", "Dictionary definition · Page 2" },
         { "dictionary-edit", "Edit a lookup" },
-        { "dictionary-font-sizes", "Dictionary text size" },
+        { "dictionary-font-sizes", "Dictionary and footnote text size" },
         { "dictionary-long-definition", "Long dictionary definition" },
         { "dictionary-no-definition", "No definition found" },
-        { "dictionary-ui", "Dictionary appearance settings" },
+        { "dictionary-ui", "Dictionary and footnote appearance settings" },
+        { "text-size-row", "Text size row in Theming" },
+        { "text-size-dialog", "Text size dialog" },
+        { "softer-dividers", "Softer dividers in Theming" },
         { "dictionary-unavailable", "Dictionary unavailable" },
+        { "dictionary-search-options", "Dictionary search options" },
+        { "dictionary-web-search-setting", "Web search provider setting" },
+        { "dictionary-web-search-providers", "Web search provider choices" },
         { "dictionary-search-action", "Search in book from a definition" },
         { "dictionary-search-results", "Book results for the lookup term" },
         { "dictionary-saved-word", "Lookup saved to My Words" },
@@ -227,6 +263,8 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "fonts-kf-default", "Default font with KF variants" },
         { "publisher-font-default", "Publisher Fonts as the default" },
         { "default-font-choices", "Default global font" },
+        { "footnotes-card", "Footnote" },
+        { "footnotes-card-vertical", "Footnote in vertical text" },
         { "footnotes-long-preview", "Long footnote" },
         { "footnotes-page-2", "Footnote · Page 2" },
         { "footnotes-preview", "Footnote preview" },
@@ -282,6 +320,10 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "library-resource-options", "Resource folders in Library options" },
         { "library-resource-folders", "Choose Android resource folders" },
         { "library-resource-folders-selected", "Selected Android resource folders" },
+        { "pocketbook-menu", "PocketBook Library options" },
+        { "pocketbook-integration", "PocketBook integration" },
+        { "pocketbook-setup", "PocketBook first launch" },
+        { "pocketbook-default-reader", "Finish" },
         { "library-more", "Library options" },
         { "library-about", "About Kobalt from the Library" },
         { "library-acknowledgments", "Acknowledgments from the Library" },
@@ -302,6 +344,8 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "menu", "Reading menu" },
         { "formatting-warning-menu", "Current-page formatting warning in the reading menu" },
         { "formatting-warning", "Current-page formatting warning" },
+        { "memory-limit-warning-menu", "Memory limit warning in the reading menu" },
+        { "memory-limit-warning", "Memory limit warning" },
         { "menu-return-pressed", "Return button pressed" },
         { "zen-menu", "Reading menu in Zen mode" },
         { "zen-stats", "Reading stats in Zen mode" },
@@ -322,7 +366,12 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "sleep-save-failed", "Reading time save failed" },
         { "save-retry-failed", "Saving retry failed" },
         { "search", "Search results" },
+        { "search-match", "Passage opened from a search result" },
+        { "search-return-menu", "Return to search in the reading menu" },
+        { "search-restored", "Search results reopened from a passage" },
         { "search-empty", "Search this book" },
+        { "search-previous", "Start a new search or return to results" },
+        { "search-options", "Search options" },
         { "search-scopes", "Choose search scope" },
         { "search-last-page", "Last search results page" },
         { "search-page-jump", "Jump to a results page" },
@@ -335,6 +384,7 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "settings-restore-presets", "Restore default presets" },
         { "settings-restore-book", "Restore book defaults" },
         { "settings-display", "Display settings" },
+        { "settings-display-modes", "Display settings with Bold Mode on" },
         { "settings-columns", "Column settings" },
         { "settings-animations-supported", "Page animations on MTK" },
         { "settings-refresh-strength", "Page turn refresh strength" },
@@ -352,6 +402,10 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "kosync-no-connection", "Sync without a connection" },
         { "kosync-automatic-off", "Automatic sync off" },
         { "kosync-automatic", "Automatic sync" },
+        { "settings-connections-cell", "Wi-Fi and Bluetooth in the Settings header" },
+        { "settings-connections-kobo4", "Connections on Kobo 4.x" },
+        { "settings-connections-kobo4-busy", "Connections on Kobo 4.x: turning Bluetooth on" },
+        { "settings-connections-kobo6", "Connections on Kobo 6.x" },
         { "kosync-matching", "Sync book matching" },
         { "kosync-interval", "Sync while reading" },
         { "kosync-password-masked", "Sync password entry" },
@@ -504,15 +558,6 @@ inline QMap<QString, QString> makeScreenshotTitles()
         { "widget-keyboard-qwertz", "German QWERTZ keyboard" },
         { "widget-keyboard-azerty", "French AZERTY keyboard" },
     };
-    if (ui::colorThemes)
-        titles.insert(QMap<QString, QString>{
-                { "theme-presets", "Theme preset picker" },
-                { "notebook-settings", "Notebook theme settings" },
-                { "notebook-menu", "Notebook reader menu" },
-                { "playful-reading", "Playful reading page" },
-                { "playful-settings", "Playful theme setting" },
-                { "playful-menu", "Reader menu with Playful theme" },
-        });
     return titles;
 }
 
@@ -581,7 +626,7 @@ inline QSet<QString> galleryScreens(const QJsonArray &catalog)
 // Lists what the captures lack for the expected screens, or nothing when they
 // are complete. Each expected screen needs every viewport and theme, with
 // pages numbered from 1 without a gap. Light and dark have the same pages at
-// each viewport; 150% text may add pages. A capture of another screen, or of
+// each viewport; 125% text may add pages. A capture of another screen, or of
 // a viewport or theme that the gallery does not declare, is also a problem.
 // A paged screen that loses its last page in every theme at once still passes
 // here; the paging helpers fail an inventory that does not complete its cycle.

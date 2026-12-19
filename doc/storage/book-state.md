@@ -5,7 +5,7 @@ Each book has one record in `kobalt.sqlite`: `book_state(identity, format, revis
 - The `book` and `fingerprint` fields identify the publication.
 - The record stores the canonical reading position, book-specific text preferences, dictionary choices and native progress reconciliation fields.
 - The Android and desktop libraries read main-text progress from `percent`, regardless of the scope selected for Stats.
-- Global layout preferences stay in `reader-settings.json`.
+- Global layout preferences stay in the [reader settings file](settings.md).
 - Bookmarks and annotations live in their own tables, not in this record.
 - Legacy JSON book state uses a host prefix, the SHA-256 of the UTF-8 book identity and `.json`. Its `schema` is 1. Profile preparation imports these files; see [Database and recovery](database.md#profile-migration-and-cleanup).
 
@@ -14,15 +14,17 @@ Each book has one record in `kobalt.sqlite`: `book_state(identity, format, revis
 - Saves go through the background checkpoint writer.
 - An unchanged checkpoint does not write its row.
 - A changed checkpoint replaces only that book's object and increments `revision` in the same transaction. The revision counts changes. It is not a stale-writer check in the current checkpoint API.
-- A changed checkpoint keeps extra fields of the supported record loaded at opening and replaces the fields the reader owns. It keeps the dictionary choice already in storage, even if the snapshot was taken before a later choice was saved. Changing a dictionary choice updates only its field in an existing record. Clearing the choice removes the field, as does a native unread reset.
+- A changed checkpoint keeps extra fields of the supported record loaded at opening and replaces the fields the reader owns. It keeps the dictionary choice already in storage, even if the snapshot was taken before a later choice was saved. Changing a dictionary choice updates only its field in an existing record. Clearing the choice removes the field. A native unread reset is the exception: the reader's record replaces the stored one, so the choice comes from the reader's record.
 - Display and session values are not saved: chapter titles, page counts, current and next page numbers, the resolved display font, cached-page counts, Fast source-word counts, estimated bookmark and highlight page labels, and the loaded slice start. The next save removes them from older records. Diagnostic snapshots still include them.
 - Older annotations without a chapter label get a display label from their position. The record is not rewritten.
+
+On PocketBook, the native progress field records the stock profile, book path, position and timestamp observed when Kobalt opened the book. A different stock position or a changed position timestamp triggers an exact passage lookup on the next open. An unchanged stock checkpoint leaves Kobalt at its saved position. Closing the book updates the matching PocketBook Home row only if it still matches the opening snapshot. If the EPUB location cannot be encoded exactly, Kobalt keeps the stock position and its timestamp.
 
 ## Mark as unread and reopening
 
 - When Nickel marks a book as unread, Kobalt keeps the book identity and the fields listed below.
-- It removes only reading progress: the position and imported native location, page and chapter fields, percentages, `finished_position`, `suppress_finish_prompt`, `nickel_progress`, `sync_pending` and the native write-back fields.
-- It keeps everything else: book-specific text preferences and `text_preset`, `dictionary_id`, `image_views`, annotations, `hide_book_on_sleep_screen`, `sleep_positions`, `main_text_marks` (with `fingerprint`) and `page_estimate`. The reopened book keeps its own settings.
+- It removes only reading progress: the position and imported native location, page and chapter fields, percentages, `finished_position`, `suppress_finish_prompt`, `nickel_progress`, `native_import_checked`, `sync_pending` and the native write-back fields.
+- It keeps everything else: book-specific text preferences and `text_preset`, `dictionary_id`, `image_views`, annotations, `hide_book_on_sleep_screen`, `memory_limit_warning_dismissed`, `sleep_positions`, `main_text_marks` (with `fingerprint`) and `page_estimate`. The reopened book keeps its own settings.
 - Reopening a finished book resets only the reading position and the finished status. Book-specific preferences and annotations stay.
 
 ## Optional fields
@@ -32,11 +34,13 @@ All fields keep record format 1, legacy JSON schema 1 and database schema 4. Mis
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `hide_book_on_sleep_screen` | Boolean | `false` | True keeps the selected sleep and power-off design and anonymous progress, but leaves out the cover, title, author, chapter name and page text. Reading-page and PNG modes use an opaque background. Kobo's native screen uses a safe Kobalt fallback. Not inherited by other books. Older builds ignore it and do not hide the book. |
+| `memory_limit_warning_dismissed` | Boolean | `false` | True after the reader closes this book's memory limit notice. The top bar then no longer shows its warning button for this book. Saved only when true. Older builds ignore it. |
 | `suppress_finish_prompt` | Boolean | `false` | True suppresses this book's finish prompt only. |
 | `text_preset` | string | none | ID of the text preset last applied to this book. |
 | `sleep_positions` | object | global `sleep_positions` | Same format as the global setting. Wins over it for this book. |
 | `main_text_marks` | object | publication defaults | See [Main text marks](#main-text-marks). |
 | `stats_main_percent`, `stats_volume_percent` | numbers | none | Saved progress for both `stats_word_scope` values, so the private sleep screen can follow the scope without opening the book. |
+| `native_import_checked` | Boolean | `false` | True when the reader recorded its native baseline without a failed import. Kobo retries a matching CFI from an older checkpoint when this field is missing and the position was never imported. |
 | `native_writeback_failure` | object | none | The latest native save or mapping failure: result, failure flags, safe error codes and UTC time. No book text or positions. It stays through later successful saves and reopening. |
 | `image_views` | array, at most 64 | Fit | See [Image views](#image-views). |
 | `page_estimate` | object | reference weights | See [Page estimate](#page-estimate). |
@@ -61,7 +65,7 @@ All fields keep record format 1, legacy JSON schema 1 and database schema 4. Mis
 `page_estimate` keeps the estimated page numbers of chapter mode stable when the book opens again. It is derived data. Losing it only loses the stable numbers, never reading data. It is saved with the reading position and adds no write. Its `version` is 1.
 
 - `weights`: the ten corrected weights for this book. They apply to every later opening. A missing weight, or one outside -1000 to 1000, means the reference weights are used.
-- `layout`: a digest of the settings, viewport, slice size, rendering policy and registered font contents that decide the pages. Replacing a font file's contents invalidates it, even with the same family name.
+- `layout`: a digest of the settings, viewport, slice size, parser format, rendering policy and registered font contents that decide the pages. The engine reuses verified SHA-256 digests for bundled fonts. For other fonts it reads each file and includes its byte count and CRC-32. This detects changes even when the family name and file timestamp stay the same, unless both the size and CRC-32 match.
 - `spine_items`: the number of spine items.
 - `place`: the spine item, slice start character, page in the part and pages in the part at the saved position. `page` and `item_page` are the book page and the spine-item page shown there. An invalid place is dropped.
 - `read`: runs of spine items laid out as a whole: the first item, then the real page count of each. Empty items count 0. At most 500 items.
