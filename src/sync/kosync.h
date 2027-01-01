@@ -7,6 +7,8 @@
 #include <functional>
 
 namespace kobalt::kosync {
+enum class AnnotationChoice { Unset, Off, On };
+enum class AnnotationResult { Failed, RequestFailed, Committed };
 QUrl serverUrl(const QString &text);
 QString loginError(const QString &server, const QString &username, const QString &password);
 // Pauses automatic syncs for the whole process, so a performance run never
@@ -34,13 +36,35 @@ public:
 
     bool busy() const { return transport_.busy(); }
 
-    bool automatic() const { return automatic_; }
+    bool probingLogin() const { return transport_.probingLogin(); }
 
-    QString server() const { return server_.toString(); }
+    Mode mode() const { return mode_; }
+
+    bool automatic() const { return !setup_.pending && mode_ == Mode::Automatic; }
+
+    bool setupPending() const { return setup_.pending; }
+
+    bool setupAnnotations() const { return setup_.pending && setup_.annotations; }
+
+    bool setSetupAnnotations(bool enabled);
+    bool finishSetup(bool annotations);
+
+    QString server() const { return server_.toString(QUrl::EncodeSpaces); }
 
     QString username() const { return username_; }
 
     QString serverSystemLabel() const;
+
+    ServerType serverType() const { return serverType_; }
+
+    bool setServerType(ServerType type);
+    void annotationRequestFailed();
+
+    bool fallbackPending() const { return fallbackPending_; }
+
+    void acknowledgeFallback();
+
+    bool basicAuth() const { return key_.startsWith("Basic "); }
 
     QString deviceId() const { return deviceId_; }
 
@@ -66,10 +90,14 @@ public:
 
     using Done = std::function<void(QString error)>;
     using ServerDetected = std::function<void(const QString &label)>;
+    enum class Login { Direct, ReviewSettings };
     void login(const QString &server, const QString &username, const QString &password, Done done,
-               ServerDetected detected = {});
-    void detectSavedServer(ServerDetected detected);
-    bool setAutomatic(bool enabled);
+               ServerDetected detected = {}, ServerType type = ServerType::Automatic,
+               Login login = Login::Direct);
+    // Returns true if a probe started. A completed probe calls finished even
+    // when the server is unknown. Cancellation discards both callbacks.
+    bool detectSavedServer(ServerDetected detected, std::function<void()> finished = {});
+    bool setMode(Mode mode);
 
     Schedule schedule() const { return schedule_; }
 
@@ -90,8 +118,38 @@ public:
     // for a sync that ends while the reader sleeps. The time stays unconfirmed
     // until the next persistSyncTime(), which then only reads the file.
     void queueSyncTime();
+    // Account writes share one writer across readers. USB export must wait
+    // for a running write, but can abandon a pending timestamp or label.
+    static bool accountWritesPending();
+    static bool releaseAccountWrites();
     QJsonObject deferredAccount() const;
     void cancel();
+    void patchNote(detail::Transport &, const QByteArray &, const QString &, const QJsonObject &,
+                   detail::Transport::Response);
+
+    bool canSyncAnnotations() const
+    {
+        return signedIn() && serverSystem_ == "crosspoint" && !key_.startsWith("Basic ");
+    }
+
+    bool syncAnnotations() const
+    {
+        return !setup_.pending && canSyncAnnotations() && annotationChoice_ == AnnotationChoice::On;
+    }
+
+    bool needsAnnotationOffer() const
+    {
+        return !setup_.pending && canSyncAnnotations()
+                && annotationChoice_ == AnnotationChoice::Unset;
+    }
+
+    void annotationOfferShown();
+
+    bool setSyncAnnotations(bool enabled);
+    // Independent transport so a clipping transfer cannot cancel a progress request.
+    void clippings(detail::Transport &channel, const QByteArray &document, qint64 cursor,
+                   const QJsonArray &uploads, detail::Transport::Response done,
+                   bool bookmarks = false);
     void pull(const QByteArray &document, std::function<void(Progress, QString)> done,
               bool retryTransient = true);
     void push(const QByteArray &document, const Progress &progress, const Metadata &metadata,
@@ -100,21 +158,33 @@ public:
 private:
     void queueServerSystem();
     void loginAt(const QUrl &server, const QString &system, const QString &username,
-                 const QString &password, Done done);
+                 const QString &password, Done done, ServerType type, bool probe, Login login);
     std::function<bool()> syncTimeWrite() const;
-    bool save(const QUrl &server, const QString &username, const QByteArray &key, bool automatic,
+    bool save(const QUrl &server, const QString &username, const QByteArray &key, Mode mode,
               const QDateTime &lastSync, const QString &deviceName, bool filenameMatching,
               bool sendMetadata, bool manualExplanation, const Schedule &schedule,
-              const QString &system);
+              const QString &system, ServerType type);
+    ServerType serverType_ = ServerType::Automatic;
+
+    struct Setup
+    {
+        bool pending = false;
+        bool annotations = true;
+        bool metadataChosen = false;
+    } setup_;
+
+    bool fallbackPending_ = false;
     QString accountPath_, username_, deviceId_, storageError_, serverSystem_;
     QString deviceName_, defaultDeviceName_ = QStringLiteral("Kobalt");
     QUrl server_;
     QDateTime lastSync_;
     bool syncTimeDirty_ = false;
     QByteArray key_;
-    bool automatic_ = true, writable_ = true;
+    Mode mode_ = Mode::Automatic;
+    bool writable_ = true;
     bool filenameMatching_ = false;
     bool sendMetadata_ = false;
+    AnnotationChoice annotationChoice_ = AnnotationChoice::Unset;
     bool manualExplanation_ = true;
     Schedule schedule_;
     detail::Transport transport_;

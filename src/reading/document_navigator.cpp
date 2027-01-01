@@ -1,16 +1,10 @@
 #include "reader_query.h"
 #include "opening_job.h"
 #include "header_footer.h"
-#include "rendering_mode.h"
 #include "support/diagnostics.h"
 #include "support/percentage_text.h"
 
 namespace kobalt {
-namespace {
-// Hybrid rendering starts its count after this many page turns without a
-// change of the appearance.
-constexpr int backgroundCountTurns = 3;
-} // namespace
 
 NavigationTarget ReaderSession::DocumentNavigator::takeTarget()
 {
@@ -93,10 +87,6 @@ bool ReaderSession::DocumentNavigator::turn(int direction)
     clearTarget();
     target_.delta = direction;
     session.cancelSearch();
-    // A reader who turns pages has settled on the appearance: the count of
-    // the whole book is worth its work from here on.
-    if (++quietTurns_ == backgroundCountTurns && renderingMode::countsInBackground())
-        session.openingPipeline.setBackgroundCounting(true);
     session.scheduler.advance();
     session.dispatch(true);
     return true;
@@ -168,9 +158,11 @@ bool ReaderSession::DocumentNavigator::importPosition(const QString &location, b
         EngineJob activity;
         diagnostic("native-import-start");
         QString error;
-        if (native)
-            engine->goToPlatform(positions, location, &error);
-        else if (!engine->goTo(location))
+        if (native) {
+            // A codec can reject a passage without supplying an error message.
+            if (!engine->goToPlatform(positions, location, &error) && error.isEmpty())
+                error = strings::get("error.could_not_find_that_passage");
+        } else if (!engine->goTo(location))
             error = strings::get("kosync.position_error");
         auto result = capture(*engine, positions, true, markup, markupGeneration, printed);
         diagnostic("native-import-end", { { "failed", !error.isEmpty() } });
@@ -206,10 +198,10 @@ bool ReaderSession::DocumentNavigator::importPosition(const QString &location, b
                             return;
                         if (guard->updated)
                             guard->updated();
-                        if (guard) {
+                        if (guard)
                             guard->searchService.startPending();
-                            guard->loadImages();
-                        }
+                        if (guard)
+                            guard->openingPipeline.resumeIdleWork(0, job);
                     });
         });
     });
@@ -445,8 +437,8 @@ QString ReaderSession::DocumentNavigator::displayBookPosition(const QString &sty
         return strings::percentage(mainPercent());
     const auto label = displayPageLabel(session.bookPage(), style);
     if (mainPage() < 0 || mainPage() >= mainPages())
-        return screenLabel(label, session.usePublisherPageNumbers);
-    return strings::get(session.usePublisherPageNumbers ? "stats.screen_of" : "stats.page_of")
+        return screenLabel(label, session.publisherPagesEnabled());
+    return strings::get(session.publisherPagesEnabled() ? "stats.screen_of" : "stats.page_of")
             .arg(label)
             .arg(headerfooter::pageTotal(mainPages(), session.mainPagesEstimated()));
 }
