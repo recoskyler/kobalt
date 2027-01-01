@@ -242,6 +242,8 @@ public:
     bool setThickness(int steps);
     void setDarkMode(bool enabled);
     bool setHyphenation(const QString &mode);
+    // Which image-only pages cover the whole screen in this book: auto, on or off.
+    bool setImageLayout(const QString &mode);
     bool setBookBeautifier(bool enabled);
     // Keep at most one turn behind the current turn. The latest direction wins.
     bool turn(int direction);
@@ -625,6 +627,8 @@ public:
     QString fontFace() const { return desired.value("font_face").toString(); }
 
     QString hyphenation() const { return desired.value("hyphenation").toString("off"); }
+
+    QString imageLayout() const { return appearance::imageLayout(desired.value("image_layout")); }
 
     QString alignment() const { return desired.value("text_alignment").toString(); }
 

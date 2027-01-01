@@ -35,6 +35,7 @@ The shared reader decides when to request a screen cleanup and supplies refresh 
   - Smart, the default, flashes on a forward turn onto the first page of a chapter, but only after at least 10 turns since the last flash, so a run of short chapters does not flash on every turn.
   - Every page flashes on each completed forward or backward page turn. Rejected page-turn gestures, including turns past the book edges, do not add a flash. Every chapter flashes at every chapter start.
   - Every 6, 10 or 20 pages flashes on that many turns since the last flash, in either direction. Manually skips scheduled cleanup on page turns.
+  - Turns to or from a [full-page image](book-styles.md#comics-and-manga) flash whatever this setting says, because partial updates leave ghosting on full-screen images. The saved setting applies to all other turns.
 - Dismissing a visible sync notice requests one full cleanup, including after success, cancellation or a timeout. Sleep and closing keep their own screen handoff.
 - Any requested screen cleanup restarts the count and logs a `full-flash` event with its reason. A cleanup on a page turn replaces its animation.
 - System > Nitpicks > Page turn refresh strength appears on i.MX EPDC and MediaTek Kobo devices with a working display hook. Standard is the default. With animations off, Strong requests one whole-screen update in full mode with the normal reading waveform. With animations on, eligible turns still sweep. Each band uses partial mode for Standard or full mode for Strong. The selected cleanup frequency still applies.

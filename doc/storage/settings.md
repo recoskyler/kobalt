@@ -87,6 +87,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `vertical_spacing_scope` | `all`, `protection` | `all` | Used with `vertical_justification`. |
 | `paragraph_spacing` | `-1`, or `0` to `200` | `-1` | `-1` keeps the publisher spacing. Other values set the gap as a percentage of the text size. Needs parser format 7 or later. |
 | `paragraph_indent` | `-1`, or `0` to `300` | `-1` | `-1` keeps the publisher indent. Other values set the first-line indent as a percentage of the text size. `0` removes it. Uses the same paragraph markers as `paragraph_spacing`. |
+| `image_layout` | `auto`, `on`, `off` | `auto` | Show pages that hold only an image on the whole screen. `auto` does so in books whose metadata marks them as fixed-layout or as a comic. Saved for one book, never as a default for others. It changes pixels only, so a change keeps the layout and the document cache. |
 | `paragraph_indent_skip_opening` | Boolean | `true` | Skip positive custom indents at recognized chapter, section and scene starts. |
 | `beautifier_initials`, `beautifier_spacing`, `beautifier_indent` | Boolean | `false` | Part of appearance and preview identity. Cached books keep their earlier initial markers until their cache is rebuilt. |
 | `normalize_page_margins`, `reduce_chapter_spacing` | Boolean | `true` | These replaced `avoid_wasteful_styling`. Migration copies its value to each missing rule. |

@@ -39,6 +39,9 @@ struct ProgressBarColors
 void paintProgressBar(QPainter &painter, int left, int span, int edge, bool atTop, qreal fraction,
                       const QVector<double> &ticks, const ProgressBarColors &colors);
 
+// What the header, footer and progress bar of a layout take from the screen.
+int stripHeight(const headerfooter::Layout &chrome);
+
 class ReadingPage : public ReaderRefreshPage, public ReaderRefreshPreview
 {
 public:
@@ -83,13 +86,20 @@ public:
     // Chapter starts on the progress bar, from 0 to 1.
     QVector<double> progressTicks;
 
-    bool showHeader() const { return chrome.header(); }
+    // A full-page image covers the header, footer and progress bar. They
+    // return with the next page that has text.
+    bool fullScreen() const { return pageFullScreen(image); }
 
-    bool showFooter() const { return chrome.footer(); }
+    // The same for the page that was painted last, until refreshContent.
+    bool paintedFullScreen() const { return pageFullScreen(renderedBody); }
+
+    bool showHeader() const { return chrome.header() && !fullScreen(); }
+
+    bool showFooter() const { return chrome.footer() && !fullScreen(); }
 
     bool progressAtTop() const
     {
-        return headerfooter::progressEdge(chrome) == headerfooter::BarEdge::Top;
+        return headerfooter::progressEdge(chrome) == headerfooter::BarEdge::Top && !fullScreen();
     }
 
     // Chapter starts to draw, when the layout asks for ticks.
@@ -97,7 +107,7 @@ public:
 
     bool progressAtBottom() const
     {
-        return headerfooter::progressEdge(chrome) == headerfooter::BarEdge::Bottom;
+        return headerfooter::progressEdge(chrome) == headerfooter::BarEdge::Bottom && !fullScreen();
     }
 
     int headerTextPixels() const
@@ -115,6 +125,10 @@ public:
     void setPanelBelowHeader(bool visible);
     int topHeight() const override;
     int bottomHeight() const override;
+
+    // What the header, footer and progress bar take from a page with text.
+    // The book is laid out for this height, also while an image covers them.
+    int stripHeight() const { return kobalt::stripHeight(chrome); }
 
     qint64 imageKey() const override { return image.cacheKey(); }
 

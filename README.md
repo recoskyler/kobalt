@@ -1,3 +1,5 @@
+> This project is a fork of [Kobalt by Nico Verbruggen](https://github.com/nicoverbruggen/kobalt).
+
 <p align="center">
   <img src="assets/kobalt.svg" alt="Kobalt" width="320" height="208">
 </p>

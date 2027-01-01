@@ -131,6 +131,28 @@ void mark(ldomNode *root, lUInt16 attribute)
 }
 } // namespace
 
+ldomNode *onlyImage(ldomNode *node)
+{
+    while (node && !node->isNodeName("body"))
+        node = node->getParentNode();
+    auto *parent = node ? node->getParentNode() : nullptr;
+    if (!parent || !parent->isNodeName("DocFragment"))
+        return nullptr;
+    while (node && !node->isNodeName("img") && !node->isNodeName("svg"))
+        node = onlyContentChild(node);
+    return node;
+}
+
+bool blackPage(ldomNode *image)
+{
+    while (image && !image->isNodeName("body"))
+        image = image->getParentNode();
+    return image
+            && QString::fromUtf8(UnicodeToUtf8(image->getAttributeValue("style")).c_str())
+                       .remove(' ')
+                       .contains("background-color:#000", Qt::CaseInsensitive);
+}
+
 void markChapterLeadingImages(LVDocView *view)
 {
     if (!view || !view->getDocument())

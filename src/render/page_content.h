@@ -31,6 +31,9 @@ struct PageContent
     PageRegions images, colours;
     bool textOnly = false, imageOnly = false, formattingWarning = false, sampleText = false;
     QVector<ImagePlaceholder> placeholders;
+    // Set for an image that covers the whole screen, with the header and
+    // footer: the size of the book's ordinary pages.
+    QSize fullScreenOver;
     bool placeholderAt(QPoint point) const;
 };
 
@@ -42,6 +45,10 @@ bool pageTextOnly(const QImage &image);
 bool pageFormattingWarning(const QImage &image);
 bool pageNeedsTextSample(const QImage &image);
 bool pageHasColour(const QImage &image);
+// An image page that covers the whole screen, without header or footer.
+bool pageFullScreen(const QImage &image);
+// The viewport that the page was laid out for. A full-screen page is taller.
+QSize pageViewport(const QImage &image);
 
 // Stable identity of an extracted illustration, independent of page layout.
 QString imageContentId(const QImage &image);

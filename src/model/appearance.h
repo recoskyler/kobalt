@@ -21,7 +21,7 @@ inline constexpr std::array<const char *, 3> fallbackFontKeys{ "serif_font_face"
 
 // The saved settings that decide how the book is laid out and drawn. A
 // retained layout is reused only when all of them match.
-inline constexpr std::array<const char *, 48> keys{ "line_spacing_version",
+inline constexpr std::array<const char *, 49> keys{ "line_spacing_version",
                                                     "font_pixels",
                                                     "line_spacing",
                                                     "paragraph_spacing",
@@ -68,7 +68,16 @@ inline constexpr std::array<const char *, 48> keys{ "line_spacing_version",
                                                     "ruled_lines_shade",
                                                     "ruled_lines_width",
                                                     "ruled_lines_offset",
-                                                    "widows_orphans" };
+                                                    "widows_orphans",
+                                                    "image_layout" };
+
+// Which image-only pages cover the whole screen: auto follows the book's
+// fixed-layout metadata, and on and off override it for one book.
+inline QString imageLayout(const QJsonValue &value)
+{
+    const auto mode = value.toString();
+    return mode == "on" || mode == "off" ? mode : QStringLiteral("auto");
+}
 
 // Copies every appearance key from `from` into `to`. A key that `from` does
 // not have is removed from `to`, so the engine uses its own default for it.

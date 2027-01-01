@@ -27,6 +27,7 @@ target_sources(kobalt-desktop-tests PRIVATE
     gallery_annotations.cpp
     gallery_books.cpp
     gallery_checks.cpp
+    full_page_images.cpp
     gallery_controls.cpp
     gallery_dictionary.cpp
     gallery_display.cpp

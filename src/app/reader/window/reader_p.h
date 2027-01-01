@@ -801,6 +801,7 @@ private:
     void confirmCustomReplace(const std::function<void()> &proceed,
                               const std::function<void()> &cancel);
     // Reads the preset and layout from the preferences and shows them.
+    void selectChrome();
     void loadChrome();
     // Saves the preset, and the Custom layout when given, then shows them.
     void saveChrome(kobalt::headerfooter::Preset preset,

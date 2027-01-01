@@ -9,6 +9,11 @@ namespace kobalt {
 // the interface keeps its own copy for UI sizes.
 inline std::atomic<int> readingPpi{ 300 };
 
+// The height that the header, footer and progress bar take from the screen.
+// The engine adds it back for a full-page image, which covers them. It stays
+// the same when the screen turns.
+inline std::atomic<int> readingStripHeight{ 0 };
+
 // A screen whose short edge is under 3.4 inches uses the phone layout in
 // either orientation. Phones and the BOOX Palma (2.75 inches) do; the six-inch
 // Kobo Clara (3.57 inches) and larger e-readers do not.

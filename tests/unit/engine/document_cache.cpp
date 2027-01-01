@@ -916,7 +916,7 @@ int main(int argc, char **argv)
                     "A book without a cache directory used the cache");
         }
         // Old pages can be rebuilt in place only if the parsed book is still valid.
-        for (int format : { 26, 27, kobalt::epubCacheFormat }) {
+        for (int format : { 26, 27, 28, kobalt::epubCacheFormat }) {
             const bool compatible = format == kobalt::epubCacheFormat;
             QTemporaryDir directory;
             require(directory.isValid(), "Cannot create an upgrade cache directory");

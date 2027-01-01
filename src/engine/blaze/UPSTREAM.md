@@ -598,6 +598,16 @@ The importer follows `fallback` chains in the manifest until it finds a supporte
 
 **Upstream:** not upstream.
 
+### Fixed-layout metadata
+
+**Summary:** the EPUB importer records whether a book is fixed-layout, so a reader can show comic pages on the whole screen.
+
+The metadata loop that reads `primary-writing-mode` also reads EPUB 3's `<meta property="rendition:layout">pre-paginated</meta>` and KindleComicConverter's `<meta name="fixed-layout" content="true">` and `<meta name="book-type" content="comic">`. It stores `doc.fixed-layout` in the document properties, next to `doc.page-progression-direction`, and the document cache saves it. Kobalt's adapter reads it to choose full-page images. The engine's layout does not change.
+
+**Code:** the `Blaze:` comments in `ImportEpubDocument` in [epubfmt.cpp](crengine/src/epubfmt.cpp).
+
+**Upstream:** not upstream. Found while adding full-page images, not a bug fix.
+
 ### Thai line breaks without a dictionary
 
 **Summary:** emergency wrapping of Thai text keeps leading vowels and attached marks with their consonant.

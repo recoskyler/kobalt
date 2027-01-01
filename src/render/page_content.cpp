@@ -92,7 +92,8 @@ PageContent pageContent(const QImage &image)
              image.text("kobalt.image_only") == "true",
              pageFormattingWarning(image),
              pageNeedsTextSample(image),
-             pagePlaceholders(image) };
+             pagePlaceholders(image),
+             pageFullScreen(image) ? pageViewport(image) : QSize() };
 }
 
 QVector<ImagePlaceholder> pagePlaceholders(const QImage &image)
@@ -134,6 +135,21 @@ void setPageContent(QImage &image, const PageContent &content)
     image.setText("kobalt.animation_text_only", content.textOnly ? "true" : "false");
     image.setText("kobalt.image_only", content.imageOnly ? "true" : "false");
     image.setText("kobalt.formatting_warning", content.formattingWarning ? "true" : "false");
+    image.setText("kobalt.full_screen_over",
+                  content.fullScreenOver.isEmpty()
+                          ? QString()
+                          : QString::number(content.fullScreenOver.height()));
+}
+
+bool pageFullScreen(const QImage &image)
+{
+    return !image.text("kobalt.full_screen_over").isEmpty();
+}
+
+QSize pageViewport(const QImage &image)
+{
+    const int height = image.text("kobalt.full_screen_over").toInt();
+    return height > 0 ? QSize(image.width(), height) : image.size();
 }
 
 bool pageFormattingWarning(const QImage &image)

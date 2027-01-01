@@ -1,4 +1,5 @@
 #include "appearance_preview.h"
+#include "render/page_content.h"
 #include "support/diagnostics.h"
 #include "support/strings.h"
 #include "ui/controls/rows/list_header.h"
@@ -68,6 +69,11 @@ void AppearancePreview::clear()
 
 void AppearancePreview::setContent(Content next)
 {
+    if (pageFullScreen(next.body)) {
+        next.bodyTop = 0;
+        next.bodyHeight = next.page.height();
+        next.header = next.footer = {};
+    }
     // Every repaint is a visible e-ink update. Refreshes that change nothing stay silent.
     const auto same = [](const QImage &left, const QImage &right) {
         return left.cacheKey() == right.cacheKey();
@@ -100,6 +106,8 @@ void AppearancePreview::setContent(Content next)
 
 void AppearancePreview::setStrips(const QImage &header, const QImage &footer)
 {
+    if (pageFullScreen(content.body))
+        return;
     const auto bounds = pageBounds();
     const auto factor = scale();
     QRegion dirty;

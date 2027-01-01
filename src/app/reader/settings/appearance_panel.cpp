@@ -273,6 +273,20 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
                     ui::looks::font(metrics::text::secondary)
                             .fixedHeight(rowHeight - 2 * metrics::control::padding));
     chromeRow->addWidget(headerFooterRow, 1);
+    // Saved for this book only. Auto follows the book's fixed-layout metadata.
+    kobalt::ui::SegmentedRow imageLayout(pageLayout, pageRows, "appearanceImageLayout",
+                                         strings::get("reader.image_layout"));
+    for (const auto *mode : { "off", "on", "auto" }) {
+        const QString value = QString::fromLatin1(mode);
+        const auto label = value == "off" ? strings::get("common.off")
+                : value == "on"           ? strings::get("common.on")
+                                          : strings::get("common.auto");
+        auto *button = imageLayout.add("appearanceImageLayout_" + value, label);
+        button->setProperty("image_layout", value);
+        button->setCheckable(true);
+        imageLayoutButtons.append(button);
+    }
+    imageLayoutRow = pageRows->itemAt(pageRows->count() - 1)->widget();
 
     // The rest lives in the Header and footer sheet, which supplies these
     // rows: the presets, the slots, the progress bar, then independent text sizes.
@@ -496,6 +510,20 @@ void AppearancePanel::bindTypography(QObject *context, AppearanceController &app
                         [value](ReaderSession &preview) { preview.setHyphenation(value); });
         });
     }
+    for (auto *button : imageLayoutButtons) {
+        const QString value = button->property("image_layout").toString();
+        QObject::connect(button, &QPushButton::clicked, context, [&appearanceEdit, value] {
+            const auto *settings = appearanceEdit.current();
+            if (appearanceEdit.queued() || value != settings->imageLayout())
+                appearanceEdit.mutate(
+                        [value](ReaderSession &preview) { preview.setImageLayout(value); });
+        });
+    }
+}
+
+void AppearancePanel::showImageLayout(bool shown)
+{
+    imageLayoutRow->setVisible(shown);
 }
 
 void AppearancePanel::syncTypography(
@@ -590,6 +618,8 @@ void AppearancePanel::syncTypography(
     fontButton->setFace(settings.fontFace());
     for (auto *button : hyphenButtons)
         button->setChecked(button->property("hyphenation").toString() == settings.hyphenation());
+    for (auto *button : imageLayoutButtons)
+        button->setChecked(button->property("image_layout").toString() == settings.imageLayout());
     for (auto *button : alignmentButtons)
         button->setChecked(button->property("alignment").toString() == settings.alignment());
 }
