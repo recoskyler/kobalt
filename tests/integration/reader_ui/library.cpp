@@ -658,7 +658,7 @@ void ReaderUiTests::libraryAbout()
         }
         QCOMPARE(displayed, QString(96, 'a'));
         reference.ensurePolished();
-        for (const auto *name : { "aboutVersion", "aboutPlatform", "aboutCommit" }) {
+        for (const auto *name : { "aboutFork", "aboutVersion", "aboutPlatform", "aboutCommit" }) {
             auto *shown = about->findChild<QLabel *>(name);
             auto *expected = reference.findChild<QLabel *>(name);
             QVERIFY(shown && expected);
