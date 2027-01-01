@@ -12,4 +12,6 @@ The reader test checks reduced JPEG decoding for baseline and progressive images
 
 `engine.image-proportions` includes two figures with explicit dimensions and a 95% width limit and a portrait cover that uses `object-fit: contain` in a landscape box. Set `KOBALT_TEST_IMAGE_PROPORTIONS_CAPTURE_DIR` to keep its rendered fixture pages, and run it alone with `ctest --preset mac -R '^engine.image-proportions$'`.
 
+`engine.image-layout` opens synthetic comics with KindleComicConverter markup and each supported metadata entry. It checks that image-only pages reach every edge of the screen, that text pages between them keep their margins, and that page counts and reported margins do not change. It covers Auto, On and Off, black pages, dark mode, a cached reopening and settings previews. `desktop.fullPageImages` turns through such a book in the production reader in both themes. It checks the painted edges, the return of the header and footer on text pages, unchanged preferences, and the Layout row in a regular book.
+
 SVG images are rendered at their source dimensions in this prototype. These checks do not establish physical touch-driver behavior, pan refresh quality or memory use on Kobo and Android. Physical Kobo rendering and the original reported EPUB need separate validation.

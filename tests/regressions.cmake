@@ -338,7 +338,7 @@ kobalt_regressions(engine
     engine/fast_surfaces engine/fast_shaping engine/columns engine/advanced_text engine/ruled_lines engine/tight_lines engine/paragraph_spacing
     engine/beautifier engine/alignment engine/indentation engine/page_layout engine/vertical_writing engine/mixed_writing
     engine/mathml engine/line_breaking engine/css_class_index engine/compiled_hyphenation
-    engine/fallback_styles engine/svg_limits engine/svg_size engine/image_proportions engine/figure_layout
+    engine/fallback_styles engine/svg_limits engine/svg_size engine/image_proportions engine/image_layout engine/figure_layout
     engine/whitespace engine/links engine/search engine/word_selection engine/reader engine/publisher_markup
     engine/local_reader engine/document_word_count engine/document_cache engine/large_book_storage
     engine/image_decode_cache engine/spine_item_rows engine/alternate_layout)

@@ -3209,7 +3209,7 @@ void fullDocumentPixels()
 {
     for (const auto &change :
          { QJsonObject{ { "dark_mode", true } }, QJsonObject{ { "weight_steps", 3 } },
-           QJsonObject{ { "ruled_lines", "solid" } },
+           QJsonObject{ { "ruled_lines", "solid" } }, QJsonObject{ { "image_layout", "on" } },
            QJsonObject{ { "normalize_text_colors", true } } }) {
         EngineDocument model(test::readerFonts());
         openResources(model, pagesBook(), { { "font_pixels", 28 }, { "line_spacing_version", 1 } });
@@ -3219,8 +3219,11 @@ void fullDocumentPixels()
         require(model.prepareFullDocument({}) == Engine::FullDocument::Ready
                         && model.fullDocumentReady() && model.fullDocumentStarted(),
                 "The whole book must build beside the chapter");
+        const auto layout = ReaderLocationProbe::estimateLayout(model);
         require(model.applyAppearance(appearance::Patch(change), {}),
                 "The chapter must take the change");
+        require(ReaderLocationProbe::estimateLayout(model) == layout,
+                "A change of pixels must keep the saved page counts");
         if (change.contains("normalize_text_colors")) {
             require(!model.fullDocumentReady() && !model.fullDocumentStarted(),
                     "A document for other text colors is neither ready nor started");

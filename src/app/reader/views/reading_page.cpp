@@ -252,6 +252,14 @@ QRect ReadingPage::bookmarkCorner() const
     return QRect(width() - w, 0, w, h);
 }
 
+int stripHeight(const headerfooter::Layout &chrome)
+{
+    namespace reading = ui::metrics::reading;
+    return (chrome.header() ? reading::stripHeight(chrome.headerSize, chrome.stripPadding) : 0)
+            + (chrome.footer() ? reading::stripHeight(chrome.footerSize, chrome.stripPadding) : 0)
+            + (chrome.progressBar ? reading::progressHeight : 0);
+}
+
 int ReadingPage::topHeight() const
 {
     return (showHeader() ? metrics::reading::stripHeight(chrome.headerSize, chrome.stripPadding)

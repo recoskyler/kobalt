@@ -780,6 +780,17 @@ bool ReaderSession::setHyphenation(const QString &mode)
     return true;
 }
 
+bool ReaderSession::setImageLayout(const QString &mode)
+{
+    if (temporaryTypography() || appearance::imageLayout(mode) != mode)
+        return false;
+    if (mode != imageLayout()) {
+        desired["image_layout"] = mode;
+        request(RequestKind::Reflow);
+    }
+    return true;
+}
+
 bool ReaderSession::canTurn() const
 {
     return navigator.canTurn();
@@ -1725,7 +1736,7 @@ static bool paginationChanged(const QJsonObject &before, const QJsonObject &afte
         if (name == "columns" && after.value("two_columns_landscape").toBool())
             continue;
         if (name != "dark_mode" && name != "weight_steps" && name != "normalize_text_colors"
-            && before.value(name) != after.value(name))
+            && name != "image_layout" && before.value(name) != after.value(name))
             return true;
     }
     return false;

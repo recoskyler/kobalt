@@ -1057,7 +1057,7 @@ bool Reader::readyForPresentation() const
 {
     const QSize viewport = bodySize();
     return isVisible() && updatesEnabled() && !resizePending && !session->busy()
-            && !page->image.isNull() && page->image.size() == viewport
+            && !page->image.isNull() && pageViewport(page->image) == viewport
             && (session->resourceStats().value("pending_images").toInt() == 0
                 || !session->error().isEmpty());
 }
@@ -1315,7 +1315,7 @@ QSize Reader::bodySize(QSize screen) const
     if (screen.isEmpty())
         screen = size();
     const auto safe = safeArea(screen);
-    const int strips = page->topHeight() + page->bottomHeight();
+    const int strips = page->stripHeight();
     return { screen.width(), qMax(1, screen.height() - safe.top - safe.bottom - strips) };
 }
 
@@ -1454,7 +1454,7 @@ void Reader::resizeEvent(QResizeEvent *event)
         endLookup();
     updateAppearanceHeader();
     placeOverlays();
-    if (isVisible() && !page->image.isNull() && bodySize() != page->image.size()
+    if (isVisible() && !page->image.isNull() && bodySize() != pageViewport(page->image)
         && (!prepared || rotationControlsBlocked())) {
         resizePending = true;
         page->reflowLayout = reflowLayout();

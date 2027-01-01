@@ -32,6 +32,15 @@ Settings > Styling includes Book Normalization.
 
 - Skip pages of empty space leaves out a page that would show only a margin or padding. Such a page can appear when a large margin or bottom padding does not fit at the bottom of a page and the next line does not fit after it, mostly at large text sizes or on short pages. CSS keeps the page, so the rule is off by default. Padding that a background or border paints keeps its page, and pages with text or images stay the same. Chapter mode and the whole book give the same pages either way. Recommended leaves the rule off; Full enables it. Existing settings keep the rule off until you enable it or choose Full again.
 
+## Comics and manga
+
+Comics converted with tools such as KindleComicConverter (KCC) hold one image per page. Kobalt shows such a page on the whole screen, without margins, header, footer or progress bar. Pages with text in the same book keep them.
+
+- Layout > Full-page images chooses Auto (the default), On or Off for the open book. Auto follows the package metadata: EPUB 3 `rendition:layout` set to `pre-paginated`, `fixed-layout` set to `true`, or `book-type` set to `comic`. On also works for books without this metadata, such as illustrated novels. On a phone, the row appears in portrait; the choice applies in landscape too.
+- A page counts as an image page when its file in the book holds one image and no text. The image keeps its proportions and is centered. If its shape differs from the screen's, the rest of the screen shows the page background, or black when the book's page is black.
+- The saved margins and header and footer settings do not change. Page numbers and the chapter list stay the same with the choice on or off.
+- Landscape pages with two columns keep the usual layout.
+
 ## Custom book styles
 
 - `userstyle.css` adds your own CSS to every book. Use it for changes that the Text and Layout panels do not offer, such as paragraph indentation or heading alignment. It changes book content only, not the reader interface.

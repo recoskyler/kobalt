@@ -7,6 +7,7 @@
 #include "support/strings.h"
 #include "engine_document.h"
 #include "reader_locations.h"
+#include "reader_page_layout.h"
 #include <QDir>
 #include "engine/engine_worker.h"
 #include "engine/interface_fonts.h"
@@ -1368,6 +1369,7 @@ void EngineDocument::configure(QSize size, const QJsonObject &settings)
     spareImage_ = {};
     damage_.clear();
     size_ = size;
+    stripHeight_ = readingStripHeight.load();
     darkMode_ = saved.value("dark_mode").toBool(false);
     imageInversion_.clear();
     inpageFootnotes_ = saved.value("inpage_footnotes").toBool(false);
@@ -1391,6 +1393,7 @@ void EngineDocument::configure(QSize size, const QJsonObject &settings)
     widowsOrphans_ = saved.value("widows_orphans").toString("publisher");
     if (!appearance::validWidowsOrphans(widowsOrphans_))
         widowsOrphans_ = "publisher";
+    imageLayout_ = appearance::imageLayout(saved.value("image_layout"));
     pixels_ = qBound(minimumFontPixels(), saved.value("font_pixels").toInt(defaultFontPixels()),
                      maximumFontPixels());
     spacing_ = qBound(minimumLineSpacing, saved.value("line_spacing").toInt(defaultLineSpacing),
@@ -1919,6 +1922,9 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
     const int columnSpacing = gapPercent ? qRound(pixels * gapPercent / 100.0)
                                          : settings.value("column_spacing").toInt(columnSpacing_);
     const auto widowsOrphans = settings.value("widows_orphans").toString(widowsOrphans_);
+    const auto imageLayout = settings.value("image_layout").isString()
+            ? appearance::imageLayout(settings.value("image_layout"))
+            : imageLayout_;
     if (!engine_ || (gapPercent != 0 && (gapPercent < 100 || gapPercent > 300)) || columnSpacing < 0
         || (!gapPercent && columnSpacing > maximumLegacyColumnSpacingPixels()) || columns < 1
         || columns > 2 || pixels < minimumFontPixels() || pixels > maximumFontPixels()
@@ -1991,9 +1997,10 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
     columnSpacingPercent_ = gapPercent;
     if (!verticalChanged && !styled && !resized && weight == weight_ && dark == darkMode_
         && ruled == ruledLines_ && ruledShade == ruledShade_ && ruledWidth == ruledWidth_
-        && ruledOffset == ruledOffset_ && !regroup && hideNonlinear == hideNonlinearFragments_)
+        && ruledOffset == ruledOffset_ && !regroup && hideNonlinear == hideNonlinearFragments_
+        && imageLayout == imageLayout_)
         return true;
-    // Dark mode and outline thickness change pixels only. A whole book that
+    // Dark mode, outline thickness and full-page images change pixels only. A whole book that
     // Hybrid rendering built for this appearance keeps its layout. It takes
     // the same change below and stays ready, so it is not built again.
     const bool repaintFull = full_ && !verticalChanged && hideNonlinear == hideNonlinearFragments_
@@ -2081,6 +2088,7 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
     hangingPunctuation_ = hanging;
     engine_->setHangingPunctuation(hangingPunctuation_);
     widowsOrphans_ = widowsOrphans;
+    imageLayout_ = imageLayout;
     if (styled) {
         setExtraFontWeight(0);
         auto properties = LVCreatePropsContainer();
@@ -2112,6 +2120,7 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
         engine_->setColumns(columns_);
         engine_->setColumnSpacing(columnSpacing_);
         size_ = size;
+        stripHeight_ = readingStripHeight.load();
     }
     if (styled || resized)
         resizePage();
@@ -2137,7 +2146,8 @@ bool EngineDocument::updateAppearance(const appearance::Patch &patch, QSize size
                                          { "ruled_lines", ruledLines_ },
                                          { "ruled_lines_shade", ruledShade_ },
                                          { "ruled_lines_width", ruledWidth_ },
-                                         { "ruled_lines_offset", ruledOffset_ } }))))
+                                         { "ruled_lines_offset", ruledOffset_ },
+                                         { "image_layout", imageLayout_ } }))))
             fullKey_ = fullDocumentKey(settingsState());
         return true;
     }
@@ -2646,6 +2656,8 @@ QImage EngineDocument::imageFromAnchor(bool stayInChapter)
     if (pageIndex < 0 || pageIndex >= list->length()
         || (list->get(pageIndex)->flags & RN_PAGE_TYPE_COVER))
         return image(current);
+    if (fullPageImage(current))
+        return image(current);
     const int screen = textHeight();
     auto chapterLimits = [&] {
         int first = 0;
@@ -2670,7 +2682,8 @@ QImage EngineDocument::imageFromAnchor(bool stayInChapter)
         const auto line =
                 document->createXPointer(lvPoint(0, wanted), PT_DIR_SCAN_FORWARD_LOGICAL_FIRST);
         const int y = line.isNull() ? -1 : line.toPoint().y;
-        if (y >= 0 && y < start)
+        // A full-page image stands alone; the text after it is not drawn with it.
+        if (y >= 0 && y < start && !(fullPageImages() && onlyImage(line.getNode())))
             start = y;
     }
     // Stop after the last whole line, the same way that a page break does.
@@ -2705,6 +2718,41 @@ QImage EngineDocument::imageFromAnchor(bool stayInChapter)
     return result;
 }
 
+bool EngineDocument::fixedLayout() const
+{
+    return engine_ && engine_->getDocument()->getProps()->getBoolDef("doc.fixed-layout", false);
+}
+
+bool EngineDocument::fullPageImages() const
+{
+    return engine_ && columns_ == 1
+            && (imageLayout_ == "on" || (imageLayout_ == "auto" && fixedLayout()));
+}
+
+ldomNode *EngineDocument::fullPageImage(int pageNumber) const
+{
+    if (!fullPageImages())
+        return nullptr;
+    const auto *list = engine_->getPageList();
+    const int column = engine_->firstColumn(pageNumber);
+    if (!list || column < 0 || column >= list->length())
+        return nullptr;
+    const auto *entry = list->get(column);
+    const auto at = [this](int y, int direction) {
+        const auto place = engine_->getDocument()->createXPointer(lvPoint(0, y), direction);
+        return place.isNull() ? nullptr : onlyImage(place.getNode());
+    };
+    // The image is both the first and the last content of the page. A page of
+    // empty space next to an image has other content at one of its ends.
+    auto *image = at(entry->start, PT_DIR_SCAN_FORWARD_LOGICAL_FIRST);
+    return image
+                    && image
+                            == at(entry->start + qMax(1, int(entry->height)) - 1,
+                                  PT_DIR_SCAN_BACKWARD_LOGICAL_FIRST)
+            ? image
+            : nullptr;
+}
+
 QImage EngineDocument::image(int pageNumber)
 {
     activateFontParameters();
@@ -2715,8 +2763,14 @@ QImage EngineDocument::image(int pageNumber)
     if (cache_.contains(pageNumber))
         return cache_.value(pageNumber);
     QImage result;
-    if (spareImage_.isDetached() && spareImage_.size() == size_
-        && spareImage_.format() == QImage::Format_RGB32)
+    auto *fullImage = fullPageImage(pageNumber);
+    auto fullSource = fullImage ? fullImage->getObjectImageSource() : LVImageSourceRef();
+    const bool fullScreen =
+            !fullSource.isNull() && fullSource->GetWidth() > 0 && fullSource->GetHeight() > 0;
+    if (fullScreen)
+        result = QImage(size_ + QSize(0, stripHeight_), QImage::Format_RGB32);
+    else if (spareImage_.isDetached() && spareImage_.size() == size_
+             && spareImage_.format() == QImage::Format_RGB32)
         result = std::move(spareImage_);
     else
         result = QImage(size_, QImage::Format_RGB32);
@@ -2743,7 +2797,15 @@ QImage EngineDocument::image(int pageNumber)
     const auto ruled = render::RuledLines::parse(ruledLines_, ruledShade_, ruledWidth_,
                                                  ruledOffset_, readingPpi.load());
     buffer.setRuledLines(ruled, engine_->textColumn(), result.rect());
-    if (columns_ == 1) {
+    if (fullScreen) {
+        // The page holds nothing but this image. Fit it to the whole screen
+        // instead of the text area; the layout and its page numbers stay.
+        const QSize shown = QSize(fullSource->GetWidth(), fullSource->GetHeight())
+                                    .scaled(result.size(), Qt::KeepAspectRatio);
+        buffer.Clear(!darkMode_ && blackPage(fullImage) ? 0x000000 : 0xffffff);
+        buffer.Draw(fullSource, (result.width() - shown.width()) / 2,
+                    (result.height() - shown.height()) / 2, shown.width(), shown.height(), true);
+    } else if (columns_ == 1) {
 #if defined(__ARMEL__) && defined(__ARM_NEON)
         // Avoid paying for a conversion back on each page of an illustrated book.
         buffer.tryTextPage = cache_.isEmpty() || pageTextOnly(cache_.constBegin().value());
@@ -2829,6 +2891,8 @@ QImage EngineDocument::image(int pageNumber)
             : QVector<QRect>{};
     content.textOnly = !buffer.hasImages && !hasColor;
     content.formattingWarning = buffer.hasUnsupportedFormatting;
+    if (fullScreen)
+        content.fullScreenOver = size_;
     setPageContent(result, content);
     // A turn can skip several physical pages of non-linear text.
     const int current = page();
@@ -3795,6 +3859,8 @@ QJsonObject EngineDocument::settingsState() const
               { "ruled_lines_width", ruledWidth_ },
               { "ruled_lines_offset", ruledOffset_ },
               { "widows_orphans", widowsOrphans_ },
+              { "image_layout", imageLayout_ },
+              { "fixed_layout", fixedLayout() },
               { "dom_version", domVersion_ },
               { "page_progression_rtl",
                 engine_

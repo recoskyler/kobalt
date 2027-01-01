@@ -66,6 +66,7 @@ EPUB parser format changes:
 | 26 | Prose and paragraph markers inside chapter wrappers such as Vellum's `element-with-heading` |
 | 27 | Same EPUB contents as 26, stored by some builds under a shared key |
 | 28 | Tabs after XML names, quoted greater-than signs in attributes and Windows-1252 text |
+| 29 | Whether the package metadata marks the book as fixed-layout |
 
 Formats 26 and 27 can omit whole elements or store incorrect text. Their index does not identify which books contain these inputs. Kobalt reparses those EPUBs and rebuilds page counts on the next open. The publication fingerprint and saved reading data stay the same.
 

@@ -81,7 +81,9 @@ void EngineDocument::keepImagesAt(const QStringList &positions)
 
 QImage EngineDocument::imageAt(QPoint point, const QString &resource)
 {
-    if (!engine_ || (resource.isEmpty() && !QRect(QPoint(), size_).contains(point)))
+    if (!engine_
+        || (resource.isEmpty() && !QRect(QPoint(), size_).contains(point)
+            && !fullPageImage(page())))
         return {};
     LVImageSourceRef source;
     if (!resource.isEmpty()) {
@@ -91,8 +93,12 @@ QImage EngineDocument::imageAt(QPoint point, const QString &resource)
         source = engine_->getDocument()->getObjectImageSource(
                 Utf8ToUnicode(lString8(resource.toUtf8().constData())));
     } else {
-        const auto pointer = engine_->getNodeByPoint(lvPoint(point.x(), point.y()), true);
-        auto *node = pointer.isNull() ? nullptr : pointer.getNode();
+        // A full-page image is not drawn where the layout placed it.
+        auto *node = fullPageImage(page());
+        if (!node) {
+            const auto pointer = engine_->getNodeByPoint(lvPoint(point.x(), point.y()), true);
+            node = pointer.isNull() ? nullptr : pointer.getNode();
+        }
         source = node ? node->getObjectImageSource() : LVImageSourceRef();
         // CREngine's synthetic cover has no DOM node.
         const int current = engine_->getCurPage(true);

@@ -96,7 +96,7 @@ void Reader::bind(std::unique_ptr<kobalt::ReadingBook> openedBook,
             *book, orientation, preferences,
             AppearanceController::Callbacks{
                     [this] { return bodySize(rotationTarget); },
-                    [this] { return page->topHeight() + page->bottomHeight(); },
+                    [this] { return page->stripHeight(); },
                     [this] { return menu->isVisible() && !settingsVisible() && !lifecycleHidden; },
                     [this] { return exitPending(); }, [this] { refresh(); },
                     [this] { syncAppearancePreview(); }, [this] { resumeAppearanceApply(); },
@@ -735,9 +735,7 @@ void Reader::buildReadingPage()
         return true;
     };
     header = new ChapterHeader(page);
-    const auto chrome = kobalt::headerfooter::select(preferences, services.display.phoneLayout);
-    chromePreset = chrome.preset;
-    page->chrome = chrome.layout;
+    selectChrome();
 }
 
 QWidget *Reader::buildDictionaryPanel()
@@ -1905,8 +1903,9 @@ void Reader::buildSettings(QWidget *parent)
             || page->image.isNull())
             return;
         registerPickerFonts(QString::fromLatin1(defaultFontFace));
-        stylingSamples.show(*general, feature, *session, page->image.size(), width() > height(),
-                            settingsEdit.darkOption.checked(), settingsEdit.fallbackFaces);
+        stylingSamples.show(*general, feature, *session, pageViewport(page->image),
+                            width() > height(), settingsEdit.darkOption.checked(),
+                            settingsEdit.fallbackFaces);
     };
     settings->stylingHidden = [this] { stylingSamples.cancel(); };
     // Every Settings sheet gets the reader's text refresh and stays above

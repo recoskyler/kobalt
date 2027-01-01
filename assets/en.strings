@@ -1008,6 +1008,7 @@
 "reader.columns" = "Columns";
 "reader.column_spacing" = "Column spacing";
 "reader.hyphenation" = "Hyphenation";
+"reader.image_layout" = "Full-page images";
 "reader.justify" = "Justify";
 "reader.keep_reading_here" = "Keep reading here";
 "reader.landscape" = "Landscape";

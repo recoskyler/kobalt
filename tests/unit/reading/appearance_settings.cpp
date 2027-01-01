@@ -632,9 +632,25 @@ int main()
             "Dictionary UI preferences invalidated the book layout");
     // Appearance settings decide the layout. The list must stay complete, because a
     // missing key would let a retained layout survive a changed setting.
-    require(appearance::keys.size() == 48, "The appearance keys changed without this check");
+    require(appearance::keys.size() == 49, "The appearance keys changed without this check");
     require(appearance::bookDefaults({}).value("paragraph_indent").toInt() == -1,
             "Paragraph indentation no longer defaults to Publisher");
+    {
+        // Full-page images are a choice for one book, never a default for others.
+        QJsonObject remembered;
+        appearance::rememberTextLayout(remembered,
+                                       { { "font_pixels", 40 }, { "image_layout", "on" } });
+        require(!appearance::bookDefaults(remembered).contains("image_layout"),
+                "A book's full-page images became a default");
+        QJsonObject book{ { "font_pixels", 40 }, { "image_layout", "on" } };
+        appearance::applyBookDefaults(book, appearance::bookDefaults({}));
+        require(book.value("image_layout") == "on", "A book lost its full-page image choice");
+        for (const char *mode : { "auto", "on", "off" })
+            require(appearance::imageLayout(QString(mode)) == mode, "An image layout was refused");
+        require(appearance::imageLayout({}) == "auto" && appearance::imageLayout(true) == "auto"
+                        && appearance::imageLayout(QString("sideways")) == "auto",
+                "An unknown image layout was kept");
+    }
     for (int percent : { -1, 0, 100, 300 }) {
         const auto defaults = appearance::bookDefaults(
                 { { "paragraph_indent", percent }, { "inherit_text_layout", false } });

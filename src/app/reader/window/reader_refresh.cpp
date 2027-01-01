@@ -372,8 +372,10 @@ void Reader::showChapterText()
     using namespace headerfooter;
     const bool needsChapterCount = values.chapterPagesPending && values.percentTenths < 0
             && !session->busy() && !closing() && !services.lifecycle.suspended();
-    const bool headerShown = page->showHeader();
-    const bool footerShown = page->notice.isEmpty() && page->showFooter();
+    // The new page's image follows this text. Full-page images hide the strips.
+    const bool strips = !pageFullScreen(session->image());
+    const bool headerShown = strips && page->chrome.header();
+    const bool footerShown = strips && page->notice.isEmpty() && page->chrome.footer();
     const bool hasCount = values.chapterPages > 0 && !values.chapterPagesPending
             && values.percentTenths < 0 && footerShown;
     // Keep the exact values available to navigation and the menu. A legible
@@ -471,7 +473,7 @@ void Reader::showPageImage(const QImage &nextImage)
         // preview only after appearance or viewport dimensions change.
         if (session->busy()
             || preview->displayedAppearance().settings != session->displayedAppearance().settings
-            || preview->image().size() != nextImage.size()) {
+            || pageViewport(preview->image()) != pageViewport(nextImage)) {
             displayedImage = preview->image();
         }
     }
@@ -490,8 +492,13 @@ void Reader::showPageImage(const QImage &nextImage)
                 ? session->turnDirection()
                 : 0;
     }
-    if (!page->viewportTransition())
+    if (!page->viewportTransition()) {
+        const bool fullScreen = page->fullScreen();
         page->image = std::move(displayedImage);
+        // The header's touch area goes and returns with the header.
+        if (page->fullScreen() != fullScreen)
+            updateAppearanceHeader();
+    }
     // Only a turn forward counts towards the session's pace; jumps and reflows do not.
     if (!session->busy()) {
         if (session->state().contains("book_fraction"))
@@ -514,9 +521,12 @@ void Reader::paintTurn()
     page->progressTicks = session->chapterTicks();
     page->preparedDamage = session->damage();
     page->preparedFrom = session->damageFrom();
-    // The Refresh the screen setting decides which turns flash.
+    // The Refresh the screen setting decides which turns flash, except that a
+    // turn to or from a full-page image always does.
     const bool chapterStart = session->turnDirection() > 0 && session->chapterPage() == 1;
-    const auto mode = kobalt::screenRefresh(preferences.value("screen_refresh").toString());
+    const auto mode = kobalt::pageTurnRefresh(
+            kobalt::screenRefresh(preferences.value("screen_refresh").toString()),
+            page->fullScreen() || page->paintedFullScreen());
     if (services.display.canScheduleScreenRefresh() && refreshCadence.pageTurn(mode, chapterStart))
         requestFlash(mode == kobalt::ScreenRefresh::Smart || mode == kobalt::ScreenRefresh::Chapter
                              ? "chapter"
@@ -627,7 +637,7 @@ void Reader::syncReadingControls()
                 session->page() > 0 || session->state().value("continues_before").toBool();
         const bool after = session->page() + 1 < session->pages() || session->continuesAfter();
         pageScrubber->setBook(int(before), 1 + int(before) + int(after), {},
-                              session->image().size());
+                              pageViewport(session->image()));
         QVector<int> chapterPages;
         chapterPages.reserve(chapters.size());
         for (const auto &chapter : chapters)
@@ -642,7 +652,7 @@ void Reader::syncReadingControls()
         for (const auto &chapter : chapters)
             chapterLinks.append({ chapter.page, chapter.title });
         pageScrubber->setBook(session->page(), session->pages(), chapterLinks,
-                              session->image().size(), session->firstMainPage(),
+                              pageViewport(session->image()), session->firstMainPage(),
                               session->lastMainPage(), secondaryNumberStyle());
     }
     pageScrubber->setEnabled(!session->busy());

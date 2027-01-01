@@ -25,6 +25,13 @@ inline bool refreshOnTurn(ScreenRefresh mode, int turnsSinceFlash, bool chapterS
     return false;
 }
 
+// Full-screen images leave visible ghosts after a partial update, so their
+// turns always flash. The saved setting stays for pages with text.
+inline ScreenRefresh pageTurnRefresh(ScreenRefresh saved, bool fullScreenImage)
+{
+    return fullScreenImage ? ScreenRefresh::EveryPage : saved;
+}
+
 // Only completed turns count. Any requested screen cleanup starts a new
 // interval, including a cleanup requested by the UI between turns.
 class RefreshCadence

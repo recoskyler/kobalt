@@ -315,7 +315,7 @@ void AppearanceController::finishPreview()
     const bool stripsChanged = callbacks.stripHeight() != initialStripHeight_;
     if (ready())
         session->requestAppearance(preview()->requestedAppearance(), viewport, -1, stripsChanged);
-    else if (session->image().size() != viewport)
+    else if (pageViewport(session->image()) != viewport)
         session->requestAppearance(session->displayedAppearance().settings, viewport, -1,
                                    stripsChanged);
     callbacks.updateHeader();
@@ -379,7 +379,7 @@ void AppearanceController::showPage(AppearancePreview &view, QWidget &panel, con
             && settings.margin() == content.horizontalMargin
             && settings.topMargin() == content.verticalMargin
             && settings.bottomMargin() == content.verticalMargin
-            && settings.image().size() == callbacks.viewport() && (!edited() || ready());
+            && pageViewport(settings.image()) == callbacks.viewport() && (!edited() || ready());
     content.verticalMargin = qMin(content.verticalMargin, limit);
     if (!settled)
         previewPageRequested = 0;

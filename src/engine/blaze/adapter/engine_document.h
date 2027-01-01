@@ -494,6 +494,8 @@ private:
     int columns_ = 1, columnSpacing_ = readingPixels(60), columnSpacingPercent_ = 0;
     bool twoColumnsLandscape_ = false, chapterStartsSpread_ = false;
     QSize size_;
+    // The header and footer space outside size_, which full-page images cover.
+    int stripHeight_ = 0;
     QString anchor_;
     std::function<bool()> interrupt_;
     bool layoutInterrupted_ = false;
@@ -998,6 +1000,7 @@ private:
             ruledWidth_ = QStringLiteral("column");
     int ruledOffset_ = 0;
     QString widowsOrphans_ = "publisher";
+    QString imageLayout_ = "auto";
     QSize alternateViewport_;
     int alternateColumns_ = 1, alternateColumnSpacing_ = 0, layoutPpi_ = 0;
     // Set for one change of the page size: it is refused when it cannot
@@ -1039,6 +1042,12 @@ private:
     void trim();
     void applyPublisherFontFallbacks();
     void applyStyleSheet();
+    // KindleComicConverter and EPUB 3 pre-paginated books say so in their metadata.
+    bool fixedLayout() const;
+    bool fullPageImages() const;
+    // The image that covers the whole screen on this page, or null for a page
+    // with other content, which keeps its margins, header and footer.
+    ldomNode *fullPageImage(int pageNumber) const;
     // The engine's root font size. Normalize body text size sets it so that
     // the book's body text has the reader's font size.
     int rootFontPixels() const;

@@ -44,6 +44,7 @@ public:
     AppearancePanel(const AppearanceLayout &layout, const AppearancePanelInputs &inputs);
     void installPresets(AppearanceSheet &sheet);
     void showPhonePreset(bool phone);
+    void showImageLayout(bool shown);
     TextPresetSection &presetSection() const;
     QString fontFamily() const;
     void onFontRequested(QObject *context, const std::function<void()> &requested);
@@ -88,7 +89,8 @@ private:
     ui::SettingSlider *opticalSizeSlider = nullptr, *sizeSlider = nullptr, *weightSlider = nullptr,
                       *variableWeightSlider = nullptr, *spacingSlider = nullptr,
                       *marginSlider = nullptr, *verticalMarginSlider = nullptr;
-    QVector<QPushButton *> alignmentButtons, hyphenButtons, rotationButtons;
+    QVector<QPushButton *> alignmentButtons, hyphenButtons, rotationButtons, imageLayoutButtons;
+    QWidget *imageLayoutRow = nullptr;
     QPushButton *autoRotateOption = nullptr, *lockRotationOption = nullptr;
     // Header and footer: the Layout row that opens its view, and the view's
     // presets and controls, built only when the layout has its rows.

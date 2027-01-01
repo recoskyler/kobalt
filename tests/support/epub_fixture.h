@@ -29,6 +29,8 @@ struct EpubPackage
     QStringList spine;
     // Attributes of the spine element, such as page-progression-direction='rtl'.
     QByteArray spineAttributes;
+    // Extra <metadata> entries, such as <meta name='fixed-layout' content='true'/>.
+    QByteArray metadata;
 };
 
 // Unique for the plain file names tests use. Paths that differ only in
@@ -87,6 +89,7 @@ inline BookFiles epub(BookFiles files, const EpubPackage &package = {})
         metadata += "<title>" + package.title + "</title>";
     if (!package.language.isEmpty())
         metadata += "<language>" + package.language + "</language>";
+    metadata += package.metadata;
     files["mimetype"] = "application/epub+zip";
     files["META-INF/container.xml"] =
             "<container xmlns='urn:oasis:names:tc:opendocument:xmlns:container' version='1.0'>"

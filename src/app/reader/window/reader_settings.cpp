@@ -237,15 +237,21 @@ void Reader::syncStatusTimer()
         statusTimer->start();
 }
 
-void Reader::loadChrome()
+void Reader::selectChrome()
 {
     const auto chrome = kobalt::headerfooter::select(preferences, services.display.phoneLayout);
     chromePreset = chrome.preset;
-    const int top = page->topHeight(), bottom = page->bottomHeight();
     page->chrome = chrome.layout;
+    readingStripHeight.store(page->stripHeight());
+}
+
+void Reader::loadChrome()
+{
+    const int strips = page->stripHeight();
+    selectChrome();
     showChapterText();
     syncChromeControls();
-    if (top == page->topHeight() && bottom == page->bottomHeight())
+    if (strips == page->stripHeight())
         return;
     // The strips changed height, so the book gets a new viewport. With a
     // panel open the preview takes it, and closing the panel applies it.
@@ -577,6 +583,9 @@ void Reader::fitAppearance()
         navigation->updateStatusLayout(size(), false);
     const int top = navigation ? navigation->toolbarHeight() : int(metrics::panel::toolbarHeight);
     const int bottom = navigation ? navigation->contentBottom(size()) : height();
+    // Phones in landscape have no room for this row: the sheet would cover the page.
+    if (appearancePanel)
+        appearancePanel->showImageLayout(!isShortHeight(height(), ui::density()));
     // Leave space for the passage on short screens too. The sheet pages its controls.
     const bool sample = panels->currentIndex() == int(AppearancePage::Typography)
             && pageNeedsTextSample(appearanceEdit->current()->image());
@@ -806,9 +815,7 @@ void Reader::finishSettingsWrite(const QJsonObject &next, bool saved)
         dictionaryPanel->setWebSearchProvider(systemDraft.webSearchProvider);
     }
     navigation->setStatusVisible(!hideNativeStatus());
-    const auto chrome = kobalt::headerfooter::select(preferences, services.display.phoneLayout);
-    chromePreset = chrome.preset;
-    page->chrome = chrome.layout;
+    selectChrome();
     syncChromeControls();
     applyEdgeLight();
     if (chapterGraph.built())

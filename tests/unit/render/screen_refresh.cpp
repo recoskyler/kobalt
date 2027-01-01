@@ -57,5 +57,9 @@ int main()
         require(!cadence.pageTurn(ScreenRefresh::Pages6, false),
                 "A UI cleanup did not restart the page count");
     require(cadence.pageTurn(ScreenRefresh::Pages6, false), "Cadence missed the sixth turn");
+    for (const auto mode : kobalt::screenRefreshModes)
+        require(kobalt::pageTurnRefresh(mode, true) == ScreenRefresh::EveryPage
+                        && kobalt::pageTurnRefresh(mode, false) == mode,
+                "Full-screen images do not flash, or change the setting for other pages");
     std::puts("PASS: screen refresh modes flash at chapter starts, every N turns or never");
 }

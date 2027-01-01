@@ -20,6 +20,8 @@ private slots:
     void navigationPageLabels();
     void largeToc();
     void settingsChoicePopupDismissal();
+    void fullPageImages_data();
+    void fullPageImages();
     void pageSwipes_data();
     void pageSwipes();
     void menuGesture_data();

@@ -1158,17 +1158,28 @@ bool ImportEpubDocument( LVStreamRef stream, ldomDocument * m_doc, LVDocViewCall
 
         // Blaze: Kindle-compatible EPUB metadata. This is a document default, not an
         // author stylesheet: explicit writing-mode on a fragment/body must win.
+        // Blaze: also note fixed-layout books (KindleComicConverter, EPUB 3 pre-paginated).
+        bool fixedLayout = false;
         lUInt16 meta_id = doc->getElementNameIndex(U"meta");
         for (int i = 0; i < nb_metadata_items; i++) {
             ldomNode * item = metadata->getChildNode(i);
-            if (item->getNodeId() != meta_id
-                    || item->getAttributeValue("name") != "primary-writing-mode")
+            if (item->getNodeId() != meta_id)
                 continue;
+            const lString32 name = item->getAttributeValue("name");
             lString32 content = item->getAttributeValue("content");
             content.lowercase();
-            if (content == "vertical-rl") {
-                primaryWritingModeVerticalRL = true;
-                break;
+            if (name == "primary-writing-mode") {
+                if (content == "vertical-rl")
+                    primaryWritingModeVerticalRL = true;
+            } else if (name == "fixed-layout") {
+                fixedLayout = fixedLayout || content == "true";
+            } else if (name == "book-type") {
+                fixedLayout = fixedLayout || content == "comic";
+            } else if (item->getAttributeValue("property") == "rendition:layout") {
+                lString32 text = item->getText();
+                text.trim();
+                text.lowercase();
+                fixedLayout = fixedLayout || text == "pre-paginated";
             }
         }
 
@@ -1433,6 +1444,8 @@ bool ImportEpubDocument( LVStreamRef stream, ldomDocument * m_doc, LVDocViewCall
         // Blaze: keep the page-progression-direction of the spine in the document properties.
         if (spine)
             m_doc_props->setString("doc.page-progression-direction", spine->getAttributeValue("page-progression-direction"));
+        // Blaze: the reader shows the image pages of a fixed-layout book on the full screen.
+        m_doc_props->setBool("doc.fixed-layout", fixedLayout);
         lUInt16 itemref_id = doc->getElementNameIndex(U"itemref");
 
         // If no cover specified among the metadata by the publisher, or if it is
